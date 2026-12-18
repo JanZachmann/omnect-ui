@@ -7,6 +7,7 @@ import { useCoreInitialization } from "../composables/useCoreInitialization"
 import { usePasswordForm } from "../composables/usePasswordForm"
 import { useAuthNavigation } from "../composables/useAuthNavigation"
 import { removeUser, login } from "../auth/auth-service"
+import { portalLoginFailedMessage } from "../auth/validate-portal-token"
 
 const PORTAL_AUTH_ERROR = "portal authentication required"
 
@@ -29,7 +30,11 @@ watch(
 watch(errorMsg, (msg) => {
 	if (msg === PORTAL_AUTH_ERROR) {
 		// Backend session lost — clear stale OIDC user and re-authenticate
-		removeUser().then(() => login())
+		removeUser()
+			.then(() => login())
+			.catch((e) => {
+				errorMsg.value = portalLoginFailedMessage(e)
+			})
 	}
 })
 

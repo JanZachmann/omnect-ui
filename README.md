@@ -59,7 +59,7 @@ All external communication uses encrypted transports. Internal service communica
 When configured, Keycloak-based OIDC authentication gates the initial **Set Password** step:
 
 1. The frontend initiates an OIDC flow and obtains a token from Keycloak (RS256-signed JWT).
-2. The token is submitted to `POST /token/validate`. The backend fetches Keycloak's realm public key and verifies the RS256 signature.
+2. The token is submitted to `POST /token/validate`. The backend fetches Keycloak's realm public key and verifies the RS256 signature. An invalid token gets 401. If the backend cannot get the key from Keycloak within 10 s, it answers 503 and the UI shows the reason.
 3. If valid, the backend records a `portal_validated` flag in the session, allowing the user to call `POST /set-password`.
 4. From that point on the local password flow applies.
 

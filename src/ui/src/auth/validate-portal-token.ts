@@ -1,17 +1,21 @@
 import { getUser, removeUser } from "./auth-service"
 
+export type PortalTokenResult =
+	| { status: "valid" }
+	| { status: "invalid" }
+	| { status: "unreachable"; reason: string }
+
 /**
  * Validates the OIDC portal token against the backend.
  *
  * On success, the backend sets the `portal_validated` session flag.
- * On failure, clears the stale OIDC user from localStorage.
- *
- * @returns `true` if the token is valid, `false` otherwise
+ * Only a rejected token (401) clears the OIDC user from localStorage. Any other
+ * failure keeps it, because a new portal login would not help.
  */
-export async function validatePortalToken(): Promise<boolean> {
+export async function validatePortalToken(): Promise<PortalTokenResult> {
 	const user = await getUser()
 	if (!user || user.expired) {
-		return false
+		return { status: "invalid" }
 	}
 	try {
 		const res = await fetch("/token/validate", {
@@ -19,13 +23,28 @@ export async function validatePortalToken(): Promise<boolean> {
 			headers: { "Content-Type": "text/plain" },
 			body: user.access_token,
 		})
-		if (!res.ok) {
+		if (res.status === 401) {
 			await removeUser()
-			return false
+			return { status: "invalid" }
 		}
-		return true
-	} catch {
-		await removeUser()
-		return false
+		if (!res.ok) {
+			const body = await res.text().catch(() => "")
+			return { status: "unreachable", reason: body || `HTTP ${res.status}` }
+		}
+		return { status: "valid" }
+	} catch (e) {
+		return { status: "unreachable", reason: errorText(e) }
 	}
+}
+
+export function portalUnreachableMessage(reason: string): string {
+	return `The portal login cannot be checked: ${reason}`
+}
+
+export function portalLoginFailedMessage(e: unknown): string {
+	return `The portal login cannot be opened: ${errorText(e)}`
+}
+
+function errorText(e: unknown): string {
+	return e instanceof Error ? e.message : String(e)
 }
