@@ -77,6 +77,7 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                     scan_state: WifiScanState::Idle,
                     scan_results: Vec::new(),
                     saved_networks: Vec::new(),
+                    saved_networks_error: None,
                     scan_poll_attempt: 0,
                     connect_poll_attempt: 0,
                 };
@@ -452,27 +453,25 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
             )
         }
 
-        WifiEvent::SavedNetworksResponse(result) => match result {
-            Ok(response) => {
-                with_ready_state!(
-                    model,
-                    |_iface,
-                     _status,
-                     _scan_state,
-                     _scan_results,
-                     saved,
-                     _scan_poll,
-                     _connect_poll| {
-                        *saved = response.networks.into_iter().collect();
-                        render()
+        WifiEvent::SavedNetworksResponse(result) => {
+            if let WifiState::Ready {
+                saved_networks,
+                saved_networks_error,
+                ..
+            } = &mut model.wifi_state
+            {
+                match result {
+                    Ok(response) => {
+                        *saved_networks = response.networks;
+                        *saved_networks_error = None;
                     }
-                )
-            }
-            Err(e) => {
-                log::error!("Failed to load saved networks: {e}");
+                    Err(e) => *saved_networks_error = Some(e),
+                }
                 render()
+            } else {
+                Command::done()
             }
-        },
+        }
 
         WifiEvent::ForgetNetwork { ssid } => {
             auth_post!(
@@ -547,6 +546,7 @@ mod tests {
                 scan_state: WifiScanState::Idle,
                 scan_results: Vec::new(),
                 saved_networks: Vec::new(),
+                saved_networks_error: None,
                 scan_poll_attempt: 0,
                 connect_poll_attempt: 0,
             },
@@ -1109,6 +1109,43 @@ mod tests {
                 model.error_message.as_deref(),
                 Some("wifi-commissioning-service did not answer within 10 s")
             );
+        }
+
+        #[test]
+        fn saved_networks_error_is_kept_in_wifi_state() {
+            let mut model = model_with_ready_state();
+            let _ = handle(
+                WifiEvent::SavedNetworksResponse(Err(
+                    "wifi-commissioning-service did not answer within 10 s".to_string(),
+                )),
+                &mut model,
+            );
+            let WifiState::Ready {
+                saved_networks_error,
+                ..
+            } = &model.wifi_state
+            else {
+                panic!("expected Ready state");
+            };
+            assert_eq!(
+                saved_networks_error.as_deref(),
+                Some("wifi-commissioning-service did not answer within 10 s")
+            );
+            assert_eq!(model.error_message, None);
+
+            let response = WifiSavedNetworksResponse {
+                status: "ok".to_string(),
+                networks: Vec::new(),
+            };
+            let _ = handle(WifiEvent::SavedNetworksResponse(Ok(response)), &mut model);
+            let WifiState::Ready {
+                saved_networks_error,
+                ..
+            } = &model.wifi_state
+            else {
+                panic!("expected Ready state");
+            };
+            assert_eq!(*saved_networks_error, None);
         }
 
         #[test]

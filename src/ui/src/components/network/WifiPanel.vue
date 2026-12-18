@@ -120,6 +120,10 @@ const openForgetDialog = (ssid: string) => {
     <!-- Saved Networks -->
     <div class="text-headline-small text-secondary font-weight-bold border-b pb-2 mb-4">Saved Networks</div>
 
+    <v-alert v-if="wifi.savedNetworksError" type="error" variant="tonal" density="compact" class="mb-4" data-cy="wifi-saved-networks-error">
+      {{ wifi.savedNetworksError }}
+    </v-alert>
+
     <v-list v-if="wifi.savedNetworks.length > 0" lines="one" density="compact">
       <v-list-item
         v-for="network in wifi.savedNetworks"
@@ -138,7 +142,7 @@ const openForgetDialog = (ssid: string) => {
       </v-list-item>
     </v-list>
 
-    <div v-else class="text-body-medium text-medium-emphasis">
+    <div v-else-if="!wifi.savedNetworksError" class="text-body-medium text-medium-emphasis">
       No saved networks.
     </div>
 

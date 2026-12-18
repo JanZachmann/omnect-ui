@@ -13,7 +13,7 @@ import { useSnackbar } from "./composables/useSnackbar"
 import { useMessageWatchers } from "./composables/useMessageWatchers"
 
 const { snackbarState } = useSnackbar()
-const { viewModel, ackRollback, ackFactoryResetResult, ackUpdateValidation, subscribeToChannels, unsubscribeFromChannels } = useCore()
+const { viewModel, coreLoadError, ackRollback, ackFactoryResetResult, ackUpdateValidation, subscribeToChannels, unsubscribeFromChannels } = useCore()
 
 // Enable automatic message watchers — suppress error toasts on pages that show errors inline
 useMessageWatchers({
@@ -63,6 +63,10 @@ const countdownLabel = computed(() => {
 	}
 	return undefined
 })
+
+const reloadPage = () => {
+	window.location.reload()
+}
 
 const toggleSideBar = () => {
 	showSideBar.value = !showSideBar.value
@@ -251,7 +255,12 @@ watch(
       @drawerVisibiltyChanged="updateSidebarVisibility">
     </BaseSideBar>
     <v-main>
-      <RouterView></RouterView>
+      <v-sheet v-if="coreLoadError" :border="true" rounded class="ma-4 pa-4" data-testid="core-load-error">
+        <div class="text-headline-large text-secondary border-b pb-2 mb-4">The UI could not be loaded</div>
+        <p>{{ coreLoadError }}</p>
+        <v-btn variant="flat" color="primary" class="mt-4" @click="reloadPage">Reload</v-btn>
+      </v-sheet>
+      <RouterView v-else></RouterView>
       <v-snackbar v-model="snackbarState.snackbar" :color="snackbarState.color" :timeout="snackbarState.timeout">
         {{ snackbarState.msg }}
         <template #actions>
