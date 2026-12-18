@@ -327,6 +327,7 @@ The confirmation dialog appears when you:
 
 - Automatic rollback only applies when changing settings on the adapter you're currently connected through
 - Changes to other network adapters don't trigger the rollback mechanism
+- While a rollback restores the previous configuration, the device refuses every network change; save again when the rollback is finished
 - When switching to DHCP, the new IP address cannot be known in advance - you must check your DHCP server or device console
 - The rollback feature requires physical or console access to recover if network access is lost and rollback fails
 
