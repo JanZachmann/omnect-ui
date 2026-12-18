@@ -524,7 +524,8 @@ test.describe('WiFi Management', () => {
     await loginAndNavigateWith(page);
 
     await page.getByRole('tab', { name: /wlan0/i }).click();
-    await expect(page.getByText(WCS_TIMEOUT_ERROR)).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('[data-cy=wifi-saved-networks-error]')).toHaveText(WCS_TIMEOUT_ERROR, { timeout: 10000 });
+    await expect(page.getByText('No saved networks.')).not.toBeVisible();
   });
 });
 

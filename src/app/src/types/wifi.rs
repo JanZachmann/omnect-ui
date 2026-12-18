@@ -80,6 +80,7 @@ pub enum WifiState {
         scan_state: WifiScanState,
         scan_results: Vec<WifiNetwork>,
         saved_networks: Vec<WifiSavedNetwork>,
+        saved_networks_error: Option<String>,
         scan_poll_attempt: u32,
         connect_poll_attempt: u32,
     },

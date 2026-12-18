@@ -156,7 +156,7 @@ async function sendEventToCore(event: Event): Promise<void> {
 		await processEffects(effectsBytes)
 	} catch (error) {
 		console.error('Failed to send event to core:', error)
-		useSnackbar().showError(`Internal error, the action was not done: ${error}`)
+		useSnackbar().showError(`Internal error in the UI: ${error}. Reload the page.`)
 	}
 }
 
