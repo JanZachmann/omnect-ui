@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { type Page, test, expect } from '@playwright/test';
 import { setupAndLogin } from './fixtures/test-setup';
 import { mockPortalAuth, mockSetPasswordSuccess } from './fixtures/mock-api';
 import { publishToWebsocket } from './fixtures/websocket';
@@ -283,4 +283,68 @@ test.describe('Device Factory Reset - Reconnection', () => {
       await expect(page.getByText('The device reported an unknown result.')).toBeVisible();
     });
   }
+});
+
+test.describe('Device Factory Reset - Result Acknowledgement', () => {
+  const ackedResult = {
+    keys: ['network', 'acked-result'],
+    result: { status: 0, error: null, context: null, paths: ['network'], data_wiped: true },
+  };
+
+  // The open factory reset dialog lists the preserve options of the message, so once they
+  // show, the result is in the Core too
+  async function publishResult(page: Page) {
+    await page.getByRole('button', { name: 'Factory Reset' }).first().click();
+    await publishToWebsocket('FactoryResetV1', ackedResult);
+    await expect(page.getByText('acked-result')).toBeVisible({ timeout: 5000 });
+  }
+
+  test('a result acked on the device does not show the modal', async ({ page }) => {
+    await setupAndLogin(page);
+    // Only the healthcheck knows about the ack, as for a result acked in another browser
+    await page.evaluate(() => sessionStorage.removeItem('factoryResetResultAcked'));
+
+    await publishResult(page);
+
+    await expect(page.getByText('Factory Reset Completed', { exact: true })).not.toBeVisible();
+  });
+
+  test('an acked result does not show again after a reboot', async ({ page }) => {
+    await setupAndLogin(page);
+    await publishResult(page);
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+
+    await page.route('**/reboot', async (route) => {
+      await route.fulfill({ status: 200, body: '' });
+    });
+
+    // First call fails (device offline), then the device is back in a new boot,
+    // where the ack of the earlier boot no longer counts.
+    let healthcheckCount = 0;
+    await page.route('**/healthcheck', async (route) => {
+      healthcheckCount++;
+      if (healthcheckCount <= 1) {
+        await route.abort('failed');
+      } else {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            versionInfo: { current: '1.0.0', required: '1.0.0', mismatch: false },
+            updateValidationStatus: { status: 'NoUpdate' },
+            networkRollbackOccurred: false,
+            factoryResetResultAcked: false,
+            updateValidationAcked: true,
+          }),
+        });
+      }
+    });
+
+    await page.getByRole('button', { name: 'Reboot' }).first().click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Reboot' }).click();
+
+    await expect(page).toHaveURL(/\/login/, { timeout: 15000 });
+    await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible();
+    await expect(page.getByText('Factory Reset Completed', { exact: true })).not.toBeVisible();
+  });
 });

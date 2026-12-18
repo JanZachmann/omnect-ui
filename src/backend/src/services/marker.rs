@@ -96,7 +96,7 @@ fn marker_dir() -> PathBuf {
 
 #[cfg(any(test, feature = "mock"))]
 fn marker_dir() -> PathBuf {
-    // Own directory: tests clear all files in the data and rollback directories
+    // Own directory: tests clear all files in the data directory
     let dir = std::env::temp_dir().join("omnect-ui-test").join("marker");
     std::fs::create_dir_all(&dir).expect("failed to create marker dir");
     dir
