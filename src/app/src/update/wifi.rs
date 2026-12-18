@@ -455,10 +455,7 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                     }
                 )
             }
-            Err(e) => {
-                log::error!("Failed to load saved networks: {e}");
-                render()
-            }
+            Err(e) => model.set_error_and_render(e),
         },
 
         WifiEvent::ForgetNetwork { ssid } => {
@@ -953,6 +950,21 @@ mod tests {
             let mut model = model_with_ready_state();
             let _ = handle(
                 WifiEvent::ForgetNetworkResponse(Err(
+                    "wifi-commissioning-service did not answer within 10 s".to_string(),
+                )),
+                &mut model,
+            );
+            assert_eq!(
+                model.error_message.as_deref(),
+                Some("wifi-commissioning-service did not answer within 10 s")
+            );
+        }
+
+        #[test]
+        fn saved_networks_error_is_shown() {
+            let mut model = model_with_ready_state();
+            let _ = handle(
+                WifiEvent::SavedNetworksResponse(Err(
                     "wifi-commissioning-service did not answer within 10 s".to_string(),
                 )),
                 &mut model,

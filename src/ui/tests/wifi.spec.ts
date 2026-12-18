@@ -514,6 +514,18 @@ test.describe('WiFi Management', () => {
     await expect(page.getByText(WCS_TIMEOUT_ERROR)).toBeVisible({ timeout: 10000 });
     await expect(page.locator('[data-cy="wifi-saved-OldNetwork"]')).toBeVisible();
   });
+
+  test('failed load of the saved networks shows the error', async ({ page }) => {
+    await setupMocks(page);
+    await page.unroute('**/wifi/networks');
+    await page.route('**/wifi/networks', async (route) => {
+      await route.fulfill({ status: 504, contentType: 'text/plain', body: WCS_TIMEOUT_ERROR });
+    });
+    await loginAndNavigateWith(page);
+
+    await page.getByRole('tab', { name: /wlan0/i }).click();
+    await expect(page.getByText(WCS_TIMEOUT_ERROR)).toBeVisible({ timeout: 10000 });
+  });
 });
 
 test.describe('WiFi and Network Config Interaction', () => {
