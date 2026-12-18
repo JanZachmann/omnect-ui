@@ -124,6 +124,21 @@ enum RollbackState {
     Started(SystemTime),
 }
 
+/// A network change was refused, because a rollback runs
+#[derive(Debug)]
+pub struct RollbackRunning;
+
+impl std::fmt::Display for RollbackRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "A network rollback is running. Try again when it is finished."
+        )
+    }
+}
+
+impl std::error::Error for RollbackRunning {}
+
 // ============================================================================
 // Service
 // ============================================================================
@@ -277,14 +292,7 @@ impl NetworkConfigService {
             }
         };
 
-        let started = match *state {
-            Some(RollbackState::Started(deadline)) if deadline == rollback.deadline => true,
-            Some(RollbackState::Waiting(deadline)) if deadline == rollback.deadline => false,
-            // The rollback task has not read this record yet, e.g. right after a start
-            _ => SystemTime::now() >= rollback.deadline,
-        };
-
-        if started {
+        if Self::rollback_started(*state, &rollback) {
             info!("network rollback has started and is not cancelled");
         } else {
             clear_rollback!();
@@ -297,6 +305,25 @@ impl NetworkConfigService {
     #[cfg(test)]
     fn rollback_exists() -> bool {
         network_rollback_file!().exists()
+    }
+
+    fn rollback_started(state: Option<RollbackState>, rollback: &Rollback) -> bool {
+        match state {
+            Some(RollbackState::Started(deadline)) if deadline == rollback.deadline => true,
+            Some(RollbackState::Waiting(deadline)) if deadline == rollback.deadline => false,
+            // The rollback task has not read this record yet, e.g. right after a start
+            _ => SystemTime::now() >= rollback.deadline,
+        }
+    }
+
+    /// Refuse a network change while a rollback runs: both change the config files
+    fn ensure_no_rollback_running(state: Option<RollbackState>) -> Result<()> {
+        match Self::read_rollback()? {
+            Some(rollback) if Self::rollback_started(state, &rollback) => {
+                Err(RollbackRunning.into())
+            }
+            _ => Ok(()),
+        }
     }
 
     fn rollback_state() -> MutexGuard<'static, Option<RollbackState>> {
@@ -500,6 +527,7 @@ impl NetworkConfigService {
     {
         info!("apply network config");
 
+        Self::ensure_no_rollback_running(*Self::rollback_state())?;
         Self::backup_current_network_config(service_client, &network.name).await?;
 
         let server_addr_changes =
@@ -515,6 +543,10 @@ impl NetworkConfigService {
         )
         .await
         {
+            // The files belong to the running rollback
+            if e.is::<RollbackRunning>() {
+                return Err(e);
+            }
             Self::restore_network_config(service_client, &network.name).await;
             if with_rollback {
                 clear_rollback!();
@@ -662,6 +694,7 @@ impl NetworkConfigService {
         info!("create rollback: {rollback:?}");
 
         let mut state = Self::rollback_state();
+        Self::ensure_no_rollback_running(*state)?;
         Self::write_rollback(&rollback)?;
         *state = Some(RollbackState::Waiting(rollback.deadline));
         drop(state);
@@ -1052,17 +1085,18 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn new_rollback_can_be_cancelled_after_started_one() {
+        async fn create_rollback_is_refused_during_rollback() {
             let _lock = ROLLBACK_FILE_LOCK.lock().await;
             reset_rollback_state();
             let deadline = write_rollback("cancel4", -1);
             *NetworkConfigService::rollback_state() = Some(RollbackState::Started(deadline));
 
-            NetworkConfigService::create_rollback(&create_valid_static_config())
-                .expect("failed to create rollback");
-            NetworkConfigService::cancel_rollback();
+            let result = NetworkConfigService::create_rollback(&create_valid_static_config());
+            let record = NetworkConfigService::read_rollback();
+            reset_rollback_state();
 
-            assert!(!NetworkConfigService::rollback_exists());
+            assert!(result.is_err_and(|e| e.is::<RollbackRunning>()));
+            assert_eq!(record.unwrap().unwrap().deadline, deadline);
         }
 
         #[tokio::test]
@@ -1072,8 +1106,8 @@ mod tests {
             let _ = write_rollback("newer0", -1);
             let mut client = MockDeviceServiceClient::new();
             client.expect_reload_network().times(1).returning(|| {
-                NetworkConfigService::create_rollback(&create_valid_static_config())
-                    .expect("failed to create rollback");
+                let deadline = write_rollback("newer1", 60);
+                *NetworkConfigService::rollback_state() = Some(RollbackState::Waiting(deadline));
                 Box::pin(async { Ok(()) })
             });
 
@@ -1195,8 +1229,8 @@ mod tests {
         }
 
         /// Status that lists the interface `name`
-        fn expect_status_with_interface(client: &mut MockDeviceServiceClient, name: &str) {
-            let status = serde_json::json!({
+        fn status_with_interface(name: &str) -> Status {
+            serde_json::from_value(serde_json::json!({
                 "NetworkStatus": {"network_status": [{
                     "online": true,
                     "ipv4": {"addrs": []},
@@ -1205,16 +1239,21 @@ mod tests {
                 }]},
                 "SystemInfo": {"fleet_id": null, "omnect_device_service_version": "0.46.1"},
                 "UpdateValidationStatus": {"status": "Succeeded"},
-            });
+            }))
+            .expect("invalid status")
+        }
+
+        fn expect_status_with_interface(client: &mut MockDeviceServiceClient, name: &str) {
+            let name = name.to_string();
             client.expect_status().returning(move || {
-                let status: Status =
-                    serde_json::from_value(status.clone()).expect("invalid status");
+                let status = status_with_interface(&name);
                 Box::pin(async move { Ok(status) })
             });
         }
 
         #[tokio::test]
         async fn failed_reload_restores_and_reloads_previous_config() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
             let (config_file, backup_file) = clean_files("restore0");
             fs::write(&config_file, OLD_CONFIG).expect("failed to write config");
             let client = client_with_reloads(&[false, true]);
@@ -1229,6 +1268,7 @@ mod tests {
 
         #[tokio::test]
         async fn failed_second_reload_returns_first_error() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
             let (config_file, _) = clean_files("restore1");
             fs::write(&config_file, OLD_CONFIG).expect("failed to write config");
             let client = client_with_reloads(&[false, false]);
@@ -1242,6 +1282,7 @@ mod tests {
 
         #[tokio::test]
         async fn failed_reload_removes_config_without_backup() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
             let (config_file, _) = clean_files("restore2");
             let mut client = client_with_reloads(&[false, true]);
             expect_status_with_interface(&mut client, "restore2");
@@ -1255,6 +1296,7 @@ mod tests {
 
         #[tokio::test]
         async fn backup_from_earlier_change_is_not_restored() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
             let (config_file, backup_file) = clean_files("restore3");
             fs::write(&backup_file, OLD_CONFIG).expect("failed to write backup");
             let mut client = client_with_reloads(&[false, true]);
@@ -1271,6 +1313,7 @@ mod tests {
 
         #[tokio::test]
         async fn successful_reload_keeps_new_config() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
             let (config_file, backup_file) = clean_files("restore4");
             fs::write(&config_file, OLD_CONFIG).expect("failed to write config");
             let client = client_with_reloads(&[true]);
@@ -1374,6 +1417,88 @@ mod tests {
             assert!(kept);
         }
 
+        /// Writes a rollback record with a deadline `offset_secs` from now
+        fn write_rollback_record(offset_secs: i64) -> SystemTime {
+            let offset = Duration::from_secs(offset_secs.unsigned_abs());
+            let now = SystemTime::now();
+            let rollback = Rollback {
+                network_config: server_ip_change("running"),
+                deadline: if offset_secs < 0 {
+                    now - offset
+                } else {
+                    now + offset
+                },
+            };
+            NetworkConfigService::write_rollback(&rollback).expect("failed to write rollback");
+            rollback.deadline
+        }
+
+        /// A change is refused and leaves the files of the running rollback alone
+        async fn assert_change_refused(name: &str, started: bool) {
+            let (config_file, backup_file) = clean_files(name);
+            fs::write(&config_file, OLD_CONFIG).expect("failed to write config");
+            fs::write(&backup_file, OTHER_CONFIG).expect("failed to write backup");
+            let deadline = write_rollback_record(-1);
+            *NetworkConfigService::rollback_state() =
+                started.then_some(RollbackState::Started(deadline));
+
+            let result = NetworkConfigService::set_network_config(
+                &MockDeviceServiceClient::new(),
+                &request(name),
+            )
+            .await;
+            let record = NetworkConfigService::read_rollback();
+            clear_rollback!();
+            *NetworkConfigService::rollback_state() = None;
+
+            assert!(result.is_err_and(|e| e.is::<RollbackRunning>()));
+            assert_eq!(record.unwrap().unwrap().deadline, deadline);
+            assert_eq!(fs::read_to_string(&config_file).unwrap(), OLD_CONFIG);
+            assert_eq!(fs::read_to_string(&backup_file).unwrap(), OTHER_CONFIG);
+        }
+
+        #[tokio::test]
+        async fn change_during_rollback_is_refused() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            assert_change_refused("refuse0", true).await;
+        }
+
+        #[tokio::test]
+        async fn change_after_deadline_is_refused() {
+            // The rollback task has not read the record yet
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            assert_change_refused("refuse1", false).await;
+        }
+
+        #[tokio::test]
+        async fn rollback_that_starts_during_change_keeps_its_record() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            let (config_file, _) = clean_files("refuse2");
+            let deadline = write_rollback_record(60);
+            *NetworkConfigService::rollback_state() = Some(RollbackState::Waiting(deadline));
+            // No reload expected: the change must not touch the network
+            let mut client = MockDeviceServiceClient::new();
+            client.expect_status().times(1).returning(move || {
+                // The rollback starts while the change waits for the status
+                *NetworkConfigService::rollback_state() = Some(RollbackState::Started(deadline));
+                let status = status_with_interface("refuse2");
+                Box::pin(async move { Ok(status) })
+            });
+
+            let result =
+                NetworkConfigService::set_network_config(&client, &server_ip_change("refuse2"))
+                    .await;
+            let record = NetworkConfigService::read_rollback();
+            let state = *NetworkConfigService::rollback_state();
+            clear_rollback!();
+            *NetworkConfigService::rollback_state() = None;
+
+            assert!(result.is_err_and(|e| e.is::<RollbackRunning>()));
+            assert_eq!(record.unwrap().unwrap().deadline, deadline);
+            assert_eq!(state, Some(RollbackState::Started(deadline)));
+            assert!(!config_file.exists());
+        }
+
         #[test]
         fn rollback_without_own_config_removes_config() {
             let (config_file, _) = clean_files("restore5");
@@ -1388,6 +1513,7 @@ mod tests {
 
         #[tokio::test]
         async fn unknown_interface_is_rejected() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
             let (config_file, _) = clean_files("*");
             let mut client = MockDeviceServiceClient::new();
             expect_status_with_interface(&mut client, "eth0");
@@ -1408,6 +1534,7 @@ mod tests {
 
         #[tokio::test]
         async fn failed_reload_keeps_other_config_as_only_config() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
             let (config_file, _) = clean_files("restore10");
             let mut client = client_with_reloads(&[false, true]);
             expect_status_with_interface(&mut client, "restore10");
@@ -1423,6 +1550,7 @@ mod tests {
 
         #[tokio::test]
         async fn rollback_keeps_other_config_as_only_config() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
             let (config_file, _) = clean_files("restore11");
             let mut client = client_with_reloads(&[true]);
             expect_status_with_interface(&mut client, "restore11");
