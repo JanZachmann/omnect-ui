@@ -277,6 +277,19 @@ test.describe('WiFi Management', () => {
     await expect(page.getByText('WiFi Connection')).not.toBeVisible();
   });
 
+  test('WiFi panel appears when the service starts after the UI', async ({ page }) => {
+    await setupMocks(page, false);
+    await loginAndNavigateWith(page);
+
+    await page.getByRole('tab', { name: /wlan0/i }).click();
+    await expect(page.getByText('WiFi Connection')).not.toBeVisible();
+
+    await page.unroute('**/wifi/available');
+    await mockWifiAvailable(page, true);
+
+    await expect(page.getByText('WiFi Connection')).toBeVisible({ timeout: 10000 });
+  });
+
   test('WiFi panel visible on WiFi adapter tab only', async ({ page }) => {
     await setupMocks(page);
     await loginAndNavigateWith(page);

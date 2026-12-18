@@ -19,7 +19,7 @@ use crate::{
         settings::SettingsService,
     },
     wifi_commissioning_client::{
-        WifiAvailability, WifiCommissioningClient, WifiConnectRequest, WifiForgetRequest,
+        WifiCommissioningClient, WifiConnectRequest, WifiForgetRequest, WifiService,
     },
 };
 use actix_files::NamedFile;
@@ -332,33 +332,29 @@ where
 }
 
 // --- WiFi API handlers ---
-// Stored as separate web::Data resources to avoid changing the Api generic structure.
+// Stored as a separate web::Data resource to avoid changing the Api generic structure.
 
-use crate::wifi_commissioning_client::WifiCommissioningServiceClient;
-
-type WifiClient = Option<WifiCommissioningServiceClient>;
-
-pub async fn wifi_available(availability: web::Data<WifiAvailability>) -> impl Responder {
+pub async fn wifi_available(wifi: web::Data<WifiService>) -> impl Responder {
     debug!("wifi_available() called");
-    HttpResponse::Ok().json(availability.as_ref())
+    HttpResponse::Ok().json(wifi.availability().await)
 }
 
 macro_rules! wifi_client_or_404 {
     ($wifi:expr) => {
-        match $wifi.as_ref().as_ref() {
+        match $wifi.client().await {
             Some(client) => client,
             None => return HttpResponse::NotFound().body("WiFi service unavailable"),
         }
     };
 }
 
-pub async fn wifi_scan(wifi: web::Data<WifiClient>) -> impl Responder {
+pub async fn wifi_scan(wifi: web::Data<WifiService>) -> impl Responder {
     debug!("wifi_scan() called");
     let client = wifi_client_or_404!(wifi);
     handle_service_result(client.scan().await.map(|_| ()), "wifi_scan")
 }
 
-pub async fn wifi_scan_results(wifi: web::Data<WifiClient>) -> impl Responder {
+pub async fn wifi_scan_results(wifi: web::Data<WifiService>) -> impl Responder {
     debug!("wifi_scan_results() called");
     let client = wifi_client_or_404!(wifi);
     match client.scan_results().await {
@@ -372,7 +368,7 @@ pub async fn wifi_scan_results(wifi: web::Data<WifiClient>) -> impl Responder {
 
 pub async fn wifi_connect(
     body: web::Json<WifiConnectRequest>,
-    wifi: web::Data<WifiClient>,
+    wifi: web::Data<WifiService>,
 ) -> impl Responder {
     debug!("wifi_connect() called");
     let client = wifi_client_or_404!(wifi);
@@ -382,13 +378,13 @@ pub async fn wifi_connect(
     )
 }
 
-pub async fn wifi_disconnect(wifi: web::Data<WifiClient>) -> impl Responder {
+pub async fn wifi_disconnect(wifi: web::Data<WifiService>) -> impl Responder {
     debug!("wifi_disconnect() called");
     let client = wifi_client_or_404!(wifi);
     handle_service_result(client.disconnect().await.map(|_| ()), "wifi_disconnect")
 }
 
-pub async fn wifi_status(wifi: web::Data<WifiClient>) -> impl Responder {
+pub async fn wifi_status(wifi: web::Data<WifiService>) -> impl Responder {
     debug!("wifi_status() called");
     let client = wifi_client_or_404!(wifi);
     match client.status().await {
@@ -400,7 +396,7 @@ pub async fn wifi_status(wifi: web::Data<WifiClient>) -> impl Responder {
     }
 }
 
-pub async fn wifi_saved_networks(wifi: web::Data<WifiClient>) -> impl Responder {
+pub async fn wifi_saved_networks(wifi: web::Data<WifiService>) -> impl Responder {
     debug!("wifi_saved_networks() called");
     let client = wifi_client_or_404!(wifi);
     match client.saved_networks().await {
@@ -414,7 +410,7 @@ pub async fn wifi_saved_networks(wifi: web::Data<WifiClient>) -> impl Responder 
 
 pub async fn wifi_forget_network(
     body: web::Json<WifiForgetRequest>,
-    wifi: web::Data<WifiClient>,
+    wifi: web::Data<WifiService>,
 ) -> impl Responder {
     debug!("wifi_forget_network() called");
     let client = wifi_client_or_404!(wifi);

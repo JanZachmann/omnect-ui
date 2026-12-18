@@ -23,6 +23,10 @@ const CONNECT_POLL_MAX_ATTEMPTS: u32 = 30;
 const WIFI_SCAN_POLL_INTERVAL_MS: u64 = 500;
 /// `WiFi` connect poll interval
 const WIFI_CONNECT_POLL_INTERVAL_MS: u64 = 1000;
+/// First delay before the availability is checked again; it doubles on each retry
+const WIFI_AVAILABILITY_RETRY_MIN_MS: u64 = 5_000;
+/// Longest delay between two availability checks
+const WIFI_AVAILABILITY_RETRY_MAX_MS: u64 = 60_000;
 
 /// Helper to get mutable reference to the Ready variant fields
 macro_rules! with_ready_state {
@@ -65,6 +69,7 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                 interface_name,
                 version,
             }) => {
+                model.wifi_availability_retries = 0;
                 model.wifi_state = WifiState::Ready {
                     interface_name,
                     version: Some(version),
@@ -91,11 +96,19 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                 socket_present,
                 version_info,
             }) => {
+                // Without a version the service may still be starting: check again.
+                // A known version (mismatch or no interface) does not change until a restart.
+                let retry = version_info.is_none();
                 model.wifi_state = WifiState::Unavailable {
                     socket_present,
                     version_info,
                 };
-                render()
+                if retry {
+                    Command::all([render(), schedule_availability_retry(model)])
+                } else {
+                    model.wifi_availability_retries = 0;
+                    render()
+                }
             }
             Err(e) => {
                 log::error!("WiFi availability check failed: {e}");
@@ -103,7 +116,7 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                     socket_present: false,
                     version_info: None,
                 };
-                render()
+                Command::all([render(), schedule_availability_retry(model)])
             }
         },
 
@@ -485,6 +498,20 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
     }
 }
 
+fn availability_retry_delay_ms(retries: u32) -> u64 {
+    WIFI_AVAILABILITY_RETRY_MIN_MS
+        .saturating_mul(1_u64 << retries.min(16))
+        .min(WIFI_AVAILABILITY_RETRY_MAX_MS)
+}
+
+fn schedule_availability_retry(model: &mut Model) -> Command<Effect, Event> {
+    let delay_ms = availability_retry_delay_ms(model.wifi_availability_retries);
+    model.wifi_availability_retries = model.wifi_availability_retries.saturating_add(1);
+    let (timer, handle) = TimeCmd::notify_after(std::time::Duration::from_millis(delay_ms));
+    std::mem::forget(handle);
+    timer.then_send(|_| Event::Wifi(WifiEvent::CheckAvailability))
+}
+
 fn schedule_scan_poll() -> Command<Effect, Event> {
     let (timer, handle) =
         TimeCmd::notify_after(std::time::Duration::from_millis(WIFI_SCAN_POLL_INTERVAL_MS));
@@ -612,6 +639,127 @@ mod tests {
                     version_info: None,
                 }
             );
+        }
+    }
+
+    mod availability_retry {
+        use super::*;
+        use crux_time::protocol::{Duration as TimeDuration, TimeRequest, TimeResponse};
+
+        fn unavailable(version_info: Option<VersionInfo>) -> WifiAvailability {
+            WifiAvailability::Unavailable {
+                socket_present: true,
+                version_info,
+            }
+        }
+
+        /// The delay of the retry timer, if the command schedules one.
+        fn retry_delay(cmd: &mut Command<Effect, Event>) -> Option<TimeDuration> {
+            cmd.effects().find_map(|e| match e {
+                Effect::Time(_) => match e.expect_time().split().0 {
+                    TimeRequest::NotifyAfter { duration, .. } => Some(duration),
+                    _ => None,
+                },
+                _ => None,
+            })
+        }
+
+        #[test]
+        fn retries_with_growing_delay_while_service_gives_no_version() {
+            let mut model = Model::default();
+            for expected_ms in [5_000, 10_000, 20_000, 40_000, 60_000, 60_000] {
+                let mut cmd = handle(
+                    WifiEvent::CheckAvailabilityResponse(Ok(unavailable(None))),
+                    &mut model,
+                );
+                assert_eq!(
+                    retry_delay(&mut cmd),
+                    Some(TimeDuration::from_millis(expected_ms))
+                );
+            }
+        }
+
+        #[test]
+        fn retries_after_request_error() {
+            let mut model = Model::default();
+            let mut cmd = handle(
+                WifiEvent::CheckAvailabilityResponse(Err("network error".to_string())),
+                &mut model,
+            );
+            assert_eq!(
+                retry_delay(&mut cmd),
+                Some(TimeDuration::from_millis(5_000))
+            );
+        }
+
+        #[test]
+        fn no_retry_after_version_mismatch() {
+            let mut model = Model {
+                wifi_availability_retries: 3,
+                ..Default::default()
+            };
+            let version_info = VersionInfo {
+                required: ">=0.2.1".to_string(),
+                current: "0.2.0".to_string(),
+                mismatch: true,
+            };
+            let mut cmd = handle(
+                WifiEvent::CheckAvailabilityResponse(Ok(unavailable(Some(version_info)))),
+                &mut model,
+            );
+            assert_eq!(retry_delay(&mut cmd), None);
+            assert_eq!(model.wifi_availability_retries, 0);
+        }
+
+        #[test]
+        fn no_retry_once_available() {
+            let mut model = Model {
+                wifi_availability_retries: 3,
+                ..Default::default()
+            };
+            let mut cmd = handle(
+                WifiEvent::CheckAvailabilityResponse(Ok(WifiAvailability::Available {
+                    version: "0.2.1".to_string(),
+                    interface_name: "wlan0".to_string(),
+                })),
+                &mut model,
+            );
+            assert_eq!(retry_delay(&mut cmd), None);
+            assert_eq!(model.wifi_availability_retries, 0);
+        }
+
+        #[test]
+        fn timer_sends_silent_availability_check() {
+            let mut model = Model::default();
+            let mut cmd = handle(
+                WifiEvent::CheckAvailabilityResponse(Ok(unavailable(None))),
+                &mut model,
+            );
+            let mut timer = cmd
+                .effects()
+                .find_map(|e| match e {
+                    Effect::Time(_) => Some(e.expect_time()),
+                    _ => None,
+                })
+                .expect("retry timer");
+            let TimeRequest::NotifyAfter { id, .. } = timer.operation else {
+                panic!("expected NotifyAfter");
+            };
+            timer
+                .resolve(TimeResponse::DurationElapsed { id })
+                .expect("resolve timer");
+
+            let event = cmd.events().next().expect("event after timer");
+            let Event::Wifi(wifi_event) = event else {
+                panic!("expected WiFi event");
+            };
+            assert!(matches!(wifi_event, WifiEvent::CheckAvailability));
+
+            let mut check = handle(wifi_event, &mut model);
+            check.expect_only_http_with(|op| {
+                assert_eq!(op.url, "https://relative/wifi/available");
+            });
+            assert!(!model.is_loading);
         }
     }
 
