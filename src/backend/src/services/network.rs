@@ -64,8 +64,9 @@ macro_rules! clear_rollback {
 
 static SERVER_RESTART_TX: std::sync::OnceLock<broadcast::Sender<()>> = std::sync::OnceLock::new();
 
-// Set while a rollback runs, so that a login cannot cancel it any more
-static ROLLBACK_STARTED: Mutex<bool> = Mutex::new(false);
+// State of the rollback record with this deadline. The wall clock can jump, so a login decides
+// by this state, not by the clock.
+static ROLLBACK_STATE: Mutex<Option<RollbackState>> = Mutex::new(None);
 
 // ============================================================================
 // Constants
@@ -115,6 +116,12 @@ fn rollback_timeout_secs() -> u64 {
 struct Rollback {
     network_config: NetworkConfigRequest,
     deadline: SystemTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RollbackState {
+    Waiting(SystemTime),
+    Started(SystemTime),
 }
 
 // ============================================================================
@@ -196,27 +203,29 @@ impl NetworkConfigService {
     {
         let rollback = loop {
             let remaining_time = {
-                let mut started = Self::rollback_started();
+                let mut state = Self::rollback_state();
                 let rollback = match Self::read_rollback() {
                     Ok(Some(rollback)) => rollback,
                     Ok(None) => {
                         info!("no rollback found");
                         return Ok(());
                     }
-                    Err(e) => {
+                    Err(e) if Self::is_parse_error(&e) => {
                         // Without the record there is nothing to roll back to
                         error!("remove unreadable rollback: {e:#}");
                         clear_rollback!();
                         return Ok(());
                     }
+                    Err(e) => return Err(e),
                 };
 
                 if let Ok(remaining_time) = rollback.deadline.duration_since(SystemTime::now()) {
                     info!("pending rollback found: {rollback:?}");
+                    *state = Some(RollbackState::Waiting(rollback.deadline));
                     remaining_time
                 } else {
-                    *started = true;
-                    drop(started);
+                    *state = Some(RollbackState::Started(rollback.deadline));
+                    drop(state);
                     break rollback;
                 }
             };
@@ -231,29 +240,56 @@ impl NetworkConfigService {
         info!("rollback: {rollback:?}");
         Self::rollback_network_config(&rollback.network_config.name)?;
         Self::reload_network_with_retry(&service_client).await?;
-        Self::mark_rollback_occurred()?;
-        Self::trigger_server_restart()?;
 
-        let mut started = Self::rollback_started();
-        clear_rollback!();
-        *started = false;
-        drop(started);
+        // The network config is restored, so failures from here on must not end the process
+        marker::NETWORK_ROLLBACK_OCCURRED.set_or_log();
+        if let Err(e) = Self::trigger_server_restart() {
+            error!("{e:#}");
+        }
+
+        let mut state = Self::rollback_state();
+        // A newer change may have written its own record meanwhile
+        if Self::read_rollback()
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.deadline == rollback.deadline)
+        {
+            clear_rollback!();
+        }
+        if *state == Some(RollbackState::Started(rollback.deadline)) {
+            *state = None;
+        }
+        drop(state);
         Ok(())
     }
 
     /// Cancel a pending network configuration rollback
     ///
-    /// A rollback that has started or whose deadline has passed is not cancelled any more.
+    /// A rollback that has started is not cancelled any more.
     pub fn cancel_rollback() {
-        let started = Self::rollback_started();
-        match Self::read_rollback() {
-            Ok(None) => {}
-            Ok(Some(rollback)) if !*started && SystemTime::now() < rollback.deadline => {
-                clear_rollback!();
-                info!("pending network rollback cancelled");
+        let state = Self::rollback_state();
+        let rollback = match Self::read_rollback() {
+            Ok(Some(rollback)) => rollback,
+            Ok(None) => return,
+            Err(e) => {
+                error!("failed to cancel network rollback: {e:#}");
+                return;
             }
-            Ok(Some(_)) => info!("network rollback has started and is not cancelled"),
-            Err(e) => error!("failed to cancel network rollback: {e:#}"),
+        };
+
+        let started = match *state {
+            Some(RollbackState::Started(deadline)) if deadline == rollback.deadline => true,
+            Some(RollbackState::Waiting(deadline)) if deadline == rollback.deadline => false,
+            // The rollback task has not read this record yet, e.g. right after a start
+            _ => SystemTime::now() >= rollback.deadline,
+        };
+        drop(state);
+
+        if started {
+            info!("network rollback has started and is not cancelled");
+        } else {
+            clear_rollback!();
+            info!("pending network rollback cancelled");
         }
     }
 
@@ -262,8 +298,8 @@ impl NetworkConfigService {
         network_rollback_file!().exists()
     }
 
-    fn rollback_started() -> MutexGuard<'static, bool> {
-        ROLLBACK_STARTED
+    fn rollback_state() -> MutexGuard<'static, Option<RollbackState>> {
+        ROLLBACK_STATE
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
@@ -307,10 +343,9 @@ impl NetworkConfigService {
         ))
     }
 
-    fn mark_rollback_occurred() -> Result<()> {
-        marker::NETWORK_ROLLBACK_OCCURRED
-            .set()
-            .context("failed to write rollback occurred marker")
+    fn is_parse_error(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<serde_json::Error>()
+            .is_some_and(|e| !e.is_io())
     }
 
     /// Rollback network configuration to the previous backup
@@ -625,7 +660,11 @@ impl NetworkConfigService {
 
         info!("create rollback: {rollback:?}");
 
-        Self::write_rollback(&rollback)
+        let mut state = Self::rollback_state();
+        Self::write_rollback(&rollback)?;
+        *state = Some(RollbackState::Waiting(rollback.deadline));
+        drop(state);
+        Ok(())
     }
 
     fn write_rollback(rollback: &Rollback) -> Result<()> {
@@ -892,7 +931,7 @@ mod tests {
         }
 
         /// Writes a rollback record for `name` with a deadline `offset_secs` from now
-        fn write_rollback(name: &str, offset_secs: i64) {
+        fn write_rollback(name: &str, offset_secs: i64) -> SystemTime {
             let now = SystemTime::now();
             let offset = Duration::from_secs(offset_secs.unsigned_abs());
             let rollback = Rollback {
@@ -907,11 +946,12 @@ mod tests {
                 },
             };
             NetworkConfigService::write_rollback(&rollback).expect("failed to write rollback");
+            rollback.deadline
         }
 
         fn reset_rollback_state() {
             clear_rollback!();
-            *NetworkConfigService::rollback_started() = false;
+            *NetworkConfigService::rollback_state() = None;
             let _ = NetworkConfigService::setup_restart_receiver();
             fs::create_dir_all(network_dir()).expect("failed to create network dir");
         }
@@ -920,7 +960,7 @@ mod tests {
         async fn cancel_before_deadline_removes_rollback() {
             let _lock = ROLLBACK_FILE_LOCK.lock().await;
             reset_rollback_state();
-            write_rollback("cancel0", 60);
+            let _ = write_rollback("cancel0", 60);
 
             NetworkConfigService::cancel_rollback();
 
@@ -931,7 +971,7 @@ mod tests {
         async fn cancel_after_deadline_keeps_rollback() {
             let _lock = ROLLBACK_FILE_LOCK.lock().await;
             reset_rollback_state();
-            write_rollback("cancel1", -1);
+            let _ = write_rollback("cancel1", -1);
 
             NetworkConfigService::cancel_rollback();
             let kept = NetworkConfigService::rollback_exists();
@@ -944,7 +984,7 @@ mod tests {
         async fn cancel_during_rollback_keeps_rollback() {
             let _lock = ROLLBACK_FILE_LOCK.lock().await;
             reset_rollback_state();
-            write_rollback("cancel2", -1);
+            let _ = write_rollback("cancel2", -1);
             let kept = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let kept_at_reload = kept.clone();
             let mut client = MockDeviceServiceClient::new();
@@ -963,14 +1003,14 @@ mod tests {
             assert!(result.is_ok(), "{result:?}");
             assert!(kept.load(std::sync::atomic::Ordering::SeqCst));
             assert!(!NetworkConfigService::rollback_exists());
-            assert!(!*NetworkConfigService::rollback_started());
+            assert!(NetworkConfigService::rollback_state().is_none());
         }
 
         #[tokio::test(start_paused = true)]
         async fn failed_reload_is_retried() {
             let _lock = ROLLBACK_FILE_LOCK.lock().await;
             reset_rollback_state();
-            write_rollback("retry0", -1);
+            let _ = write_rollback("retry0", -1);
             let mut client = MockDeviceServiceClient::new();
             let mut seq = mockall::Sequence::new();
             client
@@ -997,11 +1037,92 @@ mod tests {
             assert!(!NetworkConfigService::rollback_exists());
         }
 
+        #[tokio::test]
+        async fn cancel_while_task_waits_ignores_wall_clock() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            reset_rollback_state();
+            // The wall clock jumped past the deadline while the task waits
+            let deadline = write_rollback("cancel3", -1);
+            *NetworkConfigService::rollback_state() = Some(RollbackState::Waiting(deadline));
+
+            NetworkConfigService::cancel_rollback();
+
+            assert!(!NetworkConfigService::rollback_exists());
+        }
+
+        #[tokio::test]
+        async fn new_rollback_can_be_cancelled_after_started_one() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            reset_rollback_state();
+            let deadline = write_rollback("cancel4", -1);
+            *NetworkConfigService::rollback_state() = Some(RollbackState::Started(deadline));
+
+            NetworkConfigService::create_rollback(&create_valid_static_config())
+                .expect("failed to create rollback");
+            NetworkConfigService::cancel_rollback();
+
+            assert!(!NetworkConfigService::rollback_exists());
+        }
+
+        #[tokio::test]
+        async fn finished_rollback_keeps_record_of_newer_change() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            reset_rollback_state();
+            let _ = write_rollback("newer0", -1);
+            let mut client = MockDeviceServiceClient::new();
+            client.expect_reload_network().times(1).returning(|| {
+                NetworkConfigService::create_rollback(&create_valid_static_config())
+                    .expect("failed to create rollback");
+                Box::pin(async { Ok(()) })
+            });
+
+            let result = NetworkConfigService::process_pending_rollback(client).await;
+            marker::NETWORK_ROLLBACK_OCCURRED.clear();
+            let kept = NetworkConfigService::rollback_exists();
+            let state = *NetworkConfigService::rollback_state();
+            reset_rollback_state();
+
+            assert!(result.is_ok(), "{result:?}");
+            assert!(kept);
+            assert!(matches!(state, Some(RollbackState::Waiting(_))));
+        }
+
+        #[tokio::test]
+        async fn unparsable_rollback_is_removed() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            reset_rollback_state();
+            fs::write(network_rollback_file!(), "{").expect("failed to write rollback");
+
+            let result =
+                NetworkConfigService::process_pending_rollback(MockDeviceServiceClient::new())
+                    .await;
+
+            assert!(result.is_ok(), "{result:?}");
+            assert!(!NetworkConfigService::rollback_exists());
+        }
+
+        #[tokio::test]
+        async fn unreadable_rollback_is_kept() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            reset_rollback_state();
+            // Reading a directory fails with an IO error
+            fs::create_dir(network_rollback_file!()).expect("failed to create dir");
+
+            let result =
+                NetworkConfigService::process_pending_rollback(MockDeviceServiceClient::new())
+                    .await;
+            let kept = NetworkConfigService::rollback_exists();
+            fs::remove_dir(network_rollback_file!()).expect("failed to remove dir");
+
+            assert!(result.is_err());
+            assert!(kept);
+        }
+
         #[tokio::test(start_paused = true)]
         async fn reload_that_keeps_failing_keeps_rollback() {
             let _lock = ROLLBACK_FILE_LOCK.lock().await;
             reset_rollback_state();
-            write_rollback("retry1", -1);
+            let _ = write_rollback("retry1", -1);
             let mut client = MockDeviceServiceClient::new();
             client
                 .expect_reload_network()
