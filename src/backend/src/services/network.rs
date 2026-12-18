@@ -283,7 +283,6 @@ impl NetworkConfigService {
             // The rollback task has not read this record yet, e.g. right after a start
             _ => SystemTime::now() >= rollback.deadline,
         };
-        drop(state);
 
         if started {
             info!("network rollback has started and is not cancelled");
@@ -291,6 +290,8 @@ impl NetworkConfigService {
             clear_rollback!();
             info!("pending network rollback cancelled");
         }
+        // Held until here, so that the rollback cannot start between the check and the removal
+        drop(state);
     }
 
     #[cfg(test)]
