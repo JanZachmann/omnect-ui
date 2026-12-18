@@ -1,5 +1,8 @@
 use actix_web::{App, http::header::ContentType, test, web};
-use omnect_ui::{api::Api, keycloak_client::TokenClaims};
+use omnect_ui::{
+    api::Api,
+    keycloak_client::{TokenClaims, VerifyTokenError},
+};
 
 #[mockall_double::double]
 use omnect_ui::{
@@ -58,6 +61,20 @@ fn make_api(
     }
 }
 
+fn make_api_with_error(
+    error: fn() -> VerifyTokenError,
+) -> Api<DeviceServiceClient, SingleSignOnProvider> {
+    let mut single_sign_on_provider_mock = SingleSignOnProvider::default();
+    single_sign_on_provider_mock
+        .expect_verify_token()
+        .returning(move |_| Box::pin(async move { Err(error()) }));
+
+    Api {
+        service_client: DeviceServiceClient::default(),
+        single_sign_on: single_sign_on_provider_mock,
+    }
+}
+
 #[allow(clippy::future_not_send)]
 async fn assert_status(
     api: Api<DeviceServiceClient, SingleSignOnProvider>,
@@ -99,5 +116,27 @@ async fn validate_portal_token_fleet_operator_invalid_fleet_should_fail() {
 async fn validate_portal_token_fleet_observer_should_fail() {
     let claims = make_claims("FleetObserver", "cp", None);
     let api = make_api("Fleet1", claims);
+    assert_status(api, actix_web::http::StatusCode::UNAUTHORIZED).await;
+}
+
+#[tokio::test]
+async fn validate_portal_token_provider_unavailable_should_return_503() {
+    let api = make_api_with_error(|| {
+        VerifyTokenError::ProviderUnavailable(anyhow::anyhow!("Keycloak did not answer"))
+    });
+    let resp = call_validate(api).await;
+    assert_eq!(
+        resp.status(),
+        actix_web::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    let body = test::read_body(resp).await;
+    assert!(String::from_utf8_lossy(&body).contains("Keycloak did not answer"));
+}
+
+#[tokio::test]
+async fn validate_portal_token_invalid_token_should_return_401() {
+    let api = make_api_with_error(|| {
+        VerifyTokenError::InvalidToken(anyhow::anyhow!("invalid signature"))
+    });
     assert_status(api, actix_web::http::StatusCode::UNAUTHORIZED).await;
 }

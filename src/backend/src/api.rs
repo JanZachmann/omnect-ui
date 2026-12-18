@@ -9,7 +9,7 @@
 use crate::{
     config::AppConfig,
     http_client::{handle_service_result, service_error_response},
-    keycloak_client::SingleSignOnProvider,
+    keycloak_client::{SingleSignOnProvider, VerifyTokenError},
     omnect_device_service_client::{DeviceServiceClient, FactoryReset, RunUpdate},
     services::{
         auth::{AuthorizationService, PasswordService, TokenManager},
@@ -249,6 +249,12 @@ where
         .await
         {
             error!("validate_portal_token failed: {e:#}");
+            if matches!(
+                e.downcast_ref::<VerifyTokenError>(),
+                Some(VerifyTokenError::ProviderUnavailable(_))
+            ) {
+                return HttpResponse::ServiceUnavailable().body(format!("{e:#}"));
+            }
             return HttpResponse::Unauthorized().finish();
         }
 

@@ -88,7 +88,7 @@ impl AuthorizationService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keycloak_client::TokenClaims;
+    use crate::keycloak_client::{TokenClaims, VerifyTokenError};
 
     #[cfg(feature = "mock")]
     use mockall_double::double;
@@ -319,9 +319,13 @@ mod tests {
         #[tokio::test]
         async fn with_invalid_token_fails() {
             let mut sso_mock = SingleSignOnProvider::default();
-            sso_mock
-                .expect_verify_token()
-                .returning(|_| Box::pin(async { Err(anyhow::anyhow!("invalid token signature")) }));
+            sso_mock.expect_verify_token().returning(|_| {
+                Box::pin(async {
+                    Err(VerifyTokenError::InvalidToken(anyhow::anyhow!(
+                        "invalid token signature"
+                    )))
+                })
+            });
             let device_mock = DeviceServiceClient::default();
             let result = AuthorizationService::validate_token_and_claims(
                 &sso_mock,
@@ -329,12 +333,7 @@ mod tests {
                 "invalid_token",
             )
             .await;
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("invalid token signature")
-            );
+            assert!(format!("{:#}", result.unwrap_err()).contains("invalid token signature"));
         }
     }
 }

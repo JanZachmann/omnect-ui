@@ -204,6 +204,34 @@ test.describe('Authentication', () => {
     await expect(page).not.toHaveURL(/localhost:5173/, { timeout: 5000 });
   });
 
+  test('shows an inline error when the portal login cannot be opened during submission', async ({ page }) => {
+    await mockPortalAuth(page);
+    await page.route('**/set-password', async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.fulfill({
+          status: 401,
+          contentType: 'text/plain',
+          body: 'portal authentication required',
+        });
+      } else {
+        await route.continue();
+      }
+    });
+    await page.route('**/.well-known/openid-configuration', async (route) => {
+      await route.abort();
+    });
+
+    await page.goto('/set-password');
+    await expect(page.getByRole('heading', { name: /set password/i })).toBeVisible();
+
+    await page.locator('input[type="password"]').nth(0).fill('new-password');
+    await page.locator('input[type="password"]').nth(1).fill('new-password');
+    await page.getByRole('button', { name: /set password/i }).click();
+
+    await expect(page.getByText(/The portal login cannot be opened/)).toBeVisible();
+    await expect(page).toHaveURL(/\/set-password/);
+  });
+
   test('no auth errors on set-password page when WiFi is available', async ({ page }) => {
     await mockPortalAuth(page);
     await page.route('**/require-set-password', async (route) => {
@@ -294,6 +322,50 @@ test.describe('Authentication', () => {
 
       await expect(page).toHaveURL(/\/login/);
       await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible();
+    });
+
+    test('shows the reason when the backend cannot reach Keycloak', async ({ page }) => {
+      await mockPortalAuth(page);
+      await page.route('**/require-set-password', async (route) => {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: 'true' });
+      });
+      await page.route('**/token/validate', async (route) => {
+        await route.fulfill({
+          status: 503,
+          contentType: 'text/plain',
+          body: 'identity provider not reachable: Keycloak did not answer within 10 s',
+        });
+      });
+      let discoveryRequested = false;
+      await page.route('**/.well-known/openid-configuration', async (route) => {
+        discoveryRequested = true;
+        await route.abort();
+      });
+
+      await page.goto('/set-password');
+
+      await expect(page).toHaveURL(/\/login/);
+      await expect(page.getByText(
+        'The portal login cannot be checked: identity provider not reachable: Keycloak did not answer within 10 s'
+      )).toBeVisible();
+      // A new portal login would not help, so the OIDC user stays and Keycloak is not contacted.
+      const oidcUser = await page.evaluate(() => localStorage.getItem('oidc.user:http://localhost:8080:omnect-ui'));
+      expect(oidcUser).not.toBeNull();
+      expect(discoveryRequested).toBe(false);
+    });
+
+    test('shows an error when the portal login cannot be opened', async ({ page }) => {
+      await page.route('**/require-set-password', async (route) => {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: 'true' });
+      });
+      await page.route('**/.well-known/openid-configuration', async (route) => {
+        await route.abort();
+      });
+
+      await page.goto('/');
+
+      await expect(page.getByText(/The portal login cannot be opened/)).toBeVisible();
+      await expect(page).toHaveURL(/\/login/);
     });
 
     test('redirects to / when navigating to /set-password while already authenticated', async ({ page }) => {
