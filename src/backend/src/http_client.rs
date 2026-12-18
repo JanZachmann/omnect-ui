@@ -1,3 +1,4 @@
+use crate::services::network::RollbackRunning;
 use actix_web::HttpResponse;
 use anyhow::{Context, Result, ensure};
 use log::error;
@@ -99,7 +100,9 @@ where
 
 #[must_use]
 pub fn service_error_response(e: &anyhow::Error) -> HttpResponse {
-    if is_timeout(e) {
+    if e.is::<RollbackRunning>() {
+        HttpResponse::Conflict().body(e.to_string())
+    } else if is_timeout(e) {
         HttpResponse::GatewayTimeout().body(e.to_string())
     } else {
         HttpResponse::InternalServerError().body(e.to_string())
@@ -204,6 +207,23 @@ pub mod silent_socket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use actix_web::{body::to_bytes, http::StatusCode};
+
+    #[tokio::test]
+    async fn rollback_running_is_a_conflict() {
+        let response = service_error_response(&RollbackRunning.into());
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body()).await.unwrap();
+        assert_eq!(body, RollbackRunning.to_string());
+    }
+
+    #[test]
+    fn other_error_is_an_internal_server_error() {
+        let response = service_error_response(&anyhow::anyhow!("failed"));
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     #[test]
     fn test_unix_socket_client_rejects_nonexistent_path() {

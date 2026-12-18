@@ -15,7 +15,7 @@ use crate::{
         auth::{AuthorizationService, PasswordService, TokenManager},
         firmware::FirmwareService,
         marker,
-        network::{NetworkConfigRequest, NetworkConfigService, RollbackRunning},
+        network::{NetworkConfigRequest, NetworkConfigService},
         settings::SettingsService,
     },
     wifi_commissioning_client::{
@@ -275,13 +275,10 @@ where
     ) -> impl Responder {
         debug!("set_network_config() called");
 
-        match NetworkConfigService::set_network_config(&api.service_client, &network_config).await {
-            Err(e) if e.is::<RollbackRunning>() => {
-                error!("set_network_config failed: {e:#}");
-                HttpResponse::Conflict().body(e.to_string())
-            }
-            result => handle_service_result(result, "set_network_config"),
-        }
+        handle_service_result(
+            NetworkConfigService::set_network_config(&api.service_client, &network_config).await,
+            "set_network_config",
+        )
     }
 
     pub async fn get_settings() -> impl Responder {
