@@ -167,6 +167,32 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await expect(saveButton).toBeEnabled({ timeout: 5000 });
     });
 
+    test('change refused during a rollback shows the reason', async ({ page }) => {
+      const message = 'A network rollback is running. Try again when it is finished.';
+      await page.route('**/network', async (route) => {
+        if (route.request().method() === 'POST') {
+          await route.fulfill({ status: 409, contentType: 'text/plain', body: message });
+        } else {
+          await route.continue();
+        }
+      });
+
+      await harness.setup(page, {
+        ipv4: {
+          addrs: [{ addr: '192.168.1.200', dhcp: false, prefix_len: 24 }],
+          dns: ['8.8.8.8'],
+          gateways: ['192.168.1.1'],
+        },
+      });
+
+      await page.getByRole('textbox', { name: 'DNS Servers' }).fill('8.8.8.8\n1.1.1.1');
+      const saveButton = page.locator('.v-window-item--active [data-cy=network-apply-button]');
+      await saveButton.click();
+
+      await expect(page.getByText(message)).toBeVisible({ timeout: 5000 });
+      await expect(saveButton).toBeEnabled();
+    });
+
     test('form fields not reset during editing (caret stability)', async ({ page }) => {
       await harness.setup(page, {
         ipv4: {
