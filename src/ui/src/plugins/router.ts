@@ -1,7 +1,8 @@
 import { createRouter, createWebHistory } from "vue-router"
 import { login } from "../auth/auth-service"
-import { validatePortalToken } from "../auth/validate-portal-token"
+import { portalLoginFailedMessage, portalUnreachableMessage, validatePortalToken } from "../auth/validate-portal-token"
 import { useCore } from "../composables/useCore"
+import { useSnackbar } from "../composables/useSnackbar"
 import Callback from "../pages/Callback.vue"
 import DeviceOverview from "../pages/DeviceOverview.vue"
 import DeviceUpdate from "../pages/DeviceUpdate.vue"
@@ -57,9 +58,18 @@ router.beforeEach(async (to) => {
 		// OIDC redirect, but after a factory reset the OIDC user persists in
 		// localStorage while the backend session is fresh — so Callback.vue is
 		// bypassed and the flag is never set.
-		const valid = await validatePortalToken()
-		if (!valid) {
-			await login()
+		const result = await validatePortalToken()
+		if (result.status !== "valid") {
+			const { showError } = useSnackbar()
+			if (result.status === "unreachable") {
+				showError(portalUnreachableMessage(result.reason))
+				return false
+			}
+			try {
+				await login()
+			} catch (e) {
+				showError(portalLoginFailedMessage(e))
+			}
 			return false
 		}
 	}

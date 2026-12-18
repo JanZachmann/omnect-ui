@@ -327,7 +327,7 @@ async fn run_server(
     tokio::task::JoinHandle<Result<(), std::io::Error>>,
     tokio::task::JoinHandle<Result<(), std::io::Error>>,
 )> {
-    let api = UiApi::new(service_client.clone(), KeycloakProvider)
+    let api = UiApi::new(service_client.clone(), KeycloakProvider::new()?)
         .await
         .context("failed to create api")?;
 

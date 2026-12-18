@@ -1,11 +1,14 @@
-use crate::config::AppConfig;
+use crate::{config::AppConfig, http_client::send_with_timeout};
 use anyhow::{Context, Result};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 #[cfg(feature = "mock")]
 use mockall::automock;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::{fmt, time::Duration};
 use trait_variant::make;
+
+const REALM_INFO_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct TokenClaims {
@@ -19,16 +22,59 @@ struct RealmInfo {
     public_key: String,
 }
 
+#[derive(Debug)]
+pub enum VerifyTokenError {
+    /// The key to check the token could not be fetched from the identity provider
+    ProviderUnavailable(anyhow::Error),
+    InvalidToken(anyhow::Error),
+}
+
+impl fmt::Display for VerifyTokenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ProviderUnavailable(_) => write!(f, "identity provider not reachable"),
+            Self::InvalidToken(_) => write!(f, "token not valid"),
+        }
+    }
+}
+
+impl std::error::Error for VerifyTokenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ProviderUnavailable(e) | Self::InvalidToken(e) => Some(e.as_ref()),
+        }
+    }
+}
+
 #[make(Send + Sync)]
 #[cfg_attr(feature = "mock", automock)]
 pub trait SingleSignOnProvider {
-    async fn verify_token(&self, token: &str) -> anyhow::Result<TokenClaims>;
+    async fn verify_token(&self, token: &str) -> Result<TokenClaims, VerifyTokenError>;
 }
 
-#[derive(Clone, Default)]
-pub struct KeycloakProvider;
+#[derive(Clone)]
+pub struct KeycloakProvider {
+    client: Client,
+    realm_url: String,
+    timeout: Duration,
+}
 
 impl KeycloakProvider {
+    pub fn new() -> Result<Self> {
+        Self::with_url(AppConfig::get().keycloak.url.clone(), REALM_INFO_TIMEOUT)
+    }
+
+    fn with_url(realm_url: String, timeout: Duration) -> Result<Self> {
+        let client = Client::builder()
+            .build()
+            .context("failed to create Keycloak HTTP client")?;
+        Ok(Self {
+            client,
+            realm_url,
+            timeout,
+        })
+    }
+
     pub fn create_frontend_config_file() -> Result<()> {
         use anyhow::Context;
         use std::io::Write;
@@ -48,17 +94,17 @@ impl KeycloakProvider {
     }
 
     async fn realm_public_key(&self) -> Result<DecodingKey> {
-        let client = Client::new();
-        let resp = client
-            .get(&AppConfig::get().keycloak.url)
-            .send()
-            .await
-            .context("failed to fetch from url")?
-            .json::<RealmInfo>()
-            .await
-            .context("failed to parse realm info")?;
+        let body = send_with_timeout(
+            self.client.get(&self.realm_url),
+            "realm info request",
+            "Keycloak",
+            self.timeout,
+        )
+        .await?;
+        let realm_info: RealmInfo =
+            serde_json::from_str(&body).context("failed to parse realm info")?;
 
-        decoding_key_from_keycloak(&resp.public_key)
+        decoding_key_from_keycloak(&realm_info.public_key)
     }
 }
 
@@ -69,19 +115,25 @@ fn decoding_key_from_keycloak(base64_spki: &str) -> Result<DecodingKey> {
     DecodingKey::from_rsa_pem(pem.as_bytes()).context("failed to parse public key from PEM")
 }
 
-impl SingleSignOnProvider for KeycloakProvider {
-    async fn verify_token(&self, token: &str) -> anyhow::Result<TokenClaims> {
-        let pub_key = self.realm_public_key().await?;
-        let mut validation = Validation::new(Algorithm::RS256);
-        // Keycloak tokens usually have these, but we don't strictly require them here
-        // as we only care about the custom claims if the token is valid.
-        validation.validate_exp = true;
-        validation.validate_aud = false;
-        validation.required_spec_claims.remove("iss");
-        validation.required_spec_claims.remove("aud");
+fn decode_claims(token: &str, pub_key: &DecodingKey) -> Result<TokenClaims> {
+    let mut validation = Validation::new(Algorithm::RS256);
+    // Keycloak tokens usually have these, but we don't strictly require them here
+    // as we only care about the custom claims if the token is valid.
+    validation.validate_exp = true;
+    validation.validate_aud = false;
+    validation.required_spec_claims.remove("iss");
+    validation.required_spec_claims.remove("aud");
 
-        let claims = decode::<TokenClaims>(token, &pub_key, &validation)?;
-        Ok(claims.claims)
+    Ok(decode::<TokenClaims>(token, pub_key, &validation)?.claims)
+}
+
+impl SingleSignOnProvider for KeycloakProvider {
+    async fn verify_token(&self, token: &str) -> Result<TokenClaims, VerifyTokenError> {
+        let pub_key = self
+            .realm_public_key()
+            .await
+            .map_err(VerifyTokenError::ProviderUnavailable)?;
+        decode_claims(token, &pub_key).map_err(VerifyTokenError::InvalidToken)
     }
 }
 
@@ -89,6 +141,10 @@ impl SingleSignOnProvider for KeycloakProvider {
 mod tests {
     use super::*;
     use jsonwebtoken::{EncodingKey, Header, encode, get_current_timestamp};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
 
     // Pre-generated RSA 2048-bit test keypair (PKCS#8 private key PEM)
     const TEST_RSA_PRIVATE_KEY_PEM: &str = "\
@@ -173,19 +229,12 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
 
         let token = sign_test_token(&claims);
 
-        // Verify using the same code path as production
         let pub_key =
             decoding_key_from_keycloak(TEST_KEYCLOAK_PUBLIC_KEY).expect("key should parse");
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.validate_exp = true;
-        validation.validate_aud = false;
-        validation.required_spec_claims.remove("iss");
-        validation.required_spec_claims.remove("aud");
-
-        let decoded = decode::<TokenClaims>(&token, &pub_key, &validation);
+        let decoded = decode_claims(&token, &pub_key);
         assert!(decoded.is_ok(), "signature verification should succeed");
 
-        let decoded_claims = decoded.unwrap().claims;
+        let decoded_claims = decoded.unwrap();
         assert_eq!(
             decoded_claims.roles.as_deref(),
             Some(["FleetAdministrator".to_string()].as_slice())
@@ -200,5 +249,130 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
     fn invalid_key_fails() {
         let result = decoding_key_from_keycloak("not-valid-base64-key!!!");
         assert!(result.is_err());
+    }
+
+    const SHORT_TIMEOUT: Duration = Duration::from_millis(500);
+
+    /// Serves `response` to every connection; `None` accepts and never answers.
+    async fn serve(response: Option<String>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("failed to bind listener");
+        let url = format!("http://{}/realms/test", listener.local_addr().unwrap());
+
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let response = response.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    match response {
+                        Some(response) => {
+                            let _ = stream.write_all(response.as_bytes()).await;
+                        }
+                        None => std::future::pending::<()>().await,
+                    }
+                });
+            }
+        });
+
+        url
+    }
+
+    fn http_response(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn realm_info_response() -> String {
+        let body = serde_json::json!({ "public_key": TEST_KEYCLOAK_PUBLIC_KEY }).to_string();
+        http_response("200 OK", &body)
+    }
+
+    async fn verify(url: String, token: &str) -> Result<TokenClaims, VerifyTokenError> {
+        KeycloakProvider::with_url(url, SHORT_TIMEOUT)
+            .expect("client should build")
+            .verify_token(token)
+            .await
+    }
+
+    fn assert_unavailable(result: Result<TokenClaims, VerifyTokenError>, expected: &str) {
+        match result {
+            Err(e @ VerifyTokenError::ProviderUnavailable(_)) => {
+                let text = format!("{:#}", anyhow::Error::from(e));
+                assert!(text.contains(expected), "unexpected error: {text}");
+            }
+            other => panic!("expected ProviderUnavailable, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_token_succeeds_with_realm_key() {
+        let claims = TokenClaims {
+            roles: Some(vec!["FleetAdministrator".to_string()]),
+            tenant_list: Some(vec!["cp".to_string()]),
+            fleet_list: None,
+        };
+        let token = sign_test_token(&claims);
+        let url = serve(Some(realm_info_response())).await;
+
+        let verified = verify(url, &token).await.expect("token should be valid");
+        assert_eq!(verified.tenant_list, claims.tenant_list);
+    }
+
+    #[tokio::test]
+    async fn verify_token_with_invalid_token_is_invalid_token() {
+        let url = serve(Some(realm_info_response())).await;
+
+        let result = verify(url, "not-a-jwt").await;
+        assert!(
+            matches!(result, Err(VerifyTokenError::InvalidToken(_))),
+            "expected InvalidToken, got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_token_without_answer_is_unavailable() {
+        let url = serve(None).await;
+
+        let result = verify(url, "token").await;
+        assert_unavailable(result, "Keycloak did not answer within");
+    }
+
+    #[tokio::test]
+    async fn verify_token_with_refused_connection_is_unavailable() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/realms/test", listener.local_addr().unwrap());
+        drop(listener);
+
+        let result = verify(url, "token").await;
+        assert_unavailable(result, "failed to send realm info request");
+    }
+
+    #[tokio::test]
+    async fn verify_token_with_unknown_realm_is_unavailable() {
+        let url = serve(Some(http_response("404 Not Found", "Realm does not exist"))).await;
+
+        let result = verify(url, "token").await;
+        assert_unavailable(result, "status 404");
+    }
+
+    #[tokio::test]
+    async fn verify_token_with_html_answer_is_unavailable() {
+        let url = serve(Some(http_response("200 OK", "<html></html>"))).await;
+
+        let result = verify(url, "token").await;
+        assert_unavailable(result, "failed to parse realm info");
+    }
+
+    #[tokio::test]
+    async fn verify_token_with_invalid_realm_key_is_unavailable() {
+        let body = serde_json::json!({ "public_key": "not-a-key" }).to_string();
+        let url = serve(Some(http_response("200 OK", &body))).await;
+
+        let result = verify(url, "token").await;
+        assert_unavailable(result, "failed to parse public key");
     }
 }

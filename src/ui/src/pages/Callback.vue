@@ -2,7 +2,7 @@
 import { onMounted, ref } from "vue"
 import { useRouter } from "vue-router"
 import { handleRedirectCallback } from "../auth/auth-service"
-import { validatePortalToken } from "../auth/validate-portal-token"
+import { portalUnreachableMessage, validatePortalToken } from "../auth/validate-portal-token"
 import OmnectLogo from "../components/branding/OmnectLogo.vue"
 
 const router = useRouter()
@@ -13,9 +13,11 @@ onMounted(async () => {
 	try {
 		await handleRedirectCallback()
 		loading.value = true
-		const valid = await validatePortalToken()
-		if (valid) {
+		const result = await validatePortalToken()
+		if (result.status === "valid") {
 			router.replace("/set-password")
+		} else if (result.status === "unreachable") {
+			errorMsg.value = portalUnreachableMessage(result.reason)
 		} else {
 			errorMsg.value = "You are not authorized."
 		}
