@@ -71,11 +71,12 @@ impl WifiCommissioningServiceClient {
     // Tracks the released wifi-commissioning-service tag. Raise it together with a released tag.
     const REQUIRED_CLIENT_VERSION: &str = ">=0.2.1";
 
-    pub async fn check_availability(&self) -> WifiAvailability {
+    /// Returns the availability and, when the service gave no usable version, the cause.
+    pub async fn check_availability(&self) -> (WifiAvailability, Option<String>) {
         Self::availability(self.service_info().await)
     }
 
-    fn availability(probe: Result<WifiServiceInfoResponse>) -> WifiAvailability {
+    fn availability(probe: Result<WifiServiceInfoResponse>) -> (WifiAvailability, Option<String>) {
         let unknown_version = WifiAvailability::Unavailable {
             socket_present: true,
             version_info: None,
@@ -85,16 +86,20 @@ impl WifiCommissioningServiceClient {
         let info = match probe {
             Ok(info) => info,
             Err(e) => {
-                log::warn!("WiFi service-info probe failed: {e:#}");
-                return unknown_version;
+                return (
+                    unknown_version,
+                    Some(format!("service-info probe failed: {e:#}")),
+                );
             }
         };
 
         let version_info = match version_info(Self::REQUIRED_CLIENT_VERSION, &info.version) {
             Ok(version_info) => version_info,
             Err(e) => {
-                log::warn!("WiFi service version check failed: {e:#}");
-                return unknown_version;
+                return (
+                    unknown_version,
+                    Some(format!("service version check failed: {e:#}")),
+                );
             }
         };
 
@@ -104,18 +109,24 @@ impl WifiCommissioningServiceClient {
                 info.version,
                 Self::REQUIRED_CLIENT_VERSION
             );
-            return WifiAvailability::Unavailable {
-                socket_present: true,
-                version_info: Some(version_info),
-            };
+            return (
+                WifiAvailability::Unavailable {
+                    socket_present: true,
+                    version_info: Some(version_info),
+                },
+                None,
+            );
         }
 
         if info.interface_name.is_empty() {
             log::error!("WiFi service reported no interface name");
-            return WifiAvailability::Unavailable {
-                socket_present: true,
-                version_info: Some(version_info),
-            };
+            return (
+                WifiAvailability::Unavailable {
+                    socket_present: true,
+                    version_info: Some(version_info),
+                },
+                None,
+            );
         }
 
         log::info!(
@@ -129,10 +140,13 @@ impl WifiCommissioningServiceClient {
             }
         );
 
-        WifiAvailability::Available {
-            version: info.version,
-            interface_name: info.interface_name,
-        }
+        (
+            WifiAvailability::Available {
+                version: info.version,
+                interface_name: info.interface_name,
+            },
+            None,
+        )
     }
 
     /// Try to create a client. Returns `None` if the socket does not exist.
@@ -147,7 +161,7 @@ impl WifiCommissioningServiceClient {
 
         match unix_socket_client(&path_str) {
             Ok(client) => {
-                info!("WiFi commissioning client created for socket {path_str}");
+                log::debug!("WiFi commissioning client created for socket {path_str}");
                 Some(Self {
                     client,
                     timeout: REQUEST_TIMEOUT,
@@ -240,7 +254,11 @@ impl WifiCommissioningClient for WifiCommissioningServiceClient {
     }
 
     async fn service_info(&self) -> Result<WifiServiceInfoResponse> {
-        let body = self.get(Self::SERVICE_INFO_ENDPOINT).await?;
+        // Probed again while the service is missing, so skip the request log of `get`.
+        let url = Self::build_url(Self::SERVICE_INFO_ENDPOINT);
+        let body = self
+            .send(self.client.get(&url), &format!("WiFi GET {url}"))
+            .await?;
         serde_json::from_str(&body).context("failed to parse service info response")
     }
 }
@@ -288,22 +306,34 @@ impl WifiService {
     }
 
     pub async fn availability(&self) -> WifiAvailability {
-        {
+        let first_probe = {
             let mut state = self.state.lock().await;
             if !needs_probe(&state.availability, state.last_probe, Instant::now()) {
                 return state.availability.clone();
             }
-            state.last_probe = Some(Instant::now());
-        }
+            state.last_probe.replace(Instant::now()).is_none()
+        };
 
         // Probe without the lock: it can take up to the request timeout.
-        let (client, availability) = self.probe().await;
+        let (client, availability, cause) = self.probe().await;
 
         let mut state = self.state.lock().await;
         // A probe that started earlier and ended later must not replace a final result.
         if is_retryable(&state.availability) {
-            if state.availability != availability {
-                info!("WiFi availability: {availability:?}");
+            // The service is probed again while it is missing: log only a change.
+            if first_probe || state.availability != availability {
+                match (&availability, &cause) {
+                    // Devices without WiFi have no socket on every start.
+                    (
+                        WifiAvailability::Unavailable {
+                            socket_present: false,
+                            ..
+                        },
+                        Some(cause),
+                    ) => info!("WiFi service unavailable: {cause}"),
+                    (_, Some(cause)) => log::warn!("WiFi service unavailable: {cause}"),
+                    (_, None) => info!("WiFi availability: {availability:?}"),
+                }
             }
             state.client = client;
             state.availability = availability;
@@ -311,7 +341,13 @@ impl WifiService {
         state.availability.clone()
     }
 
-    async fn probe(&self) -> (Option<WifiCommissioningServiceClient>, WifiAvailability) {
+    async fn probe(
+        &self,
+    ) -> (
+        Option<WifiCommissioningServiceClient>,
+        WifiAvailability,
+        Option<String>,
+    ) {
         let Some(client) = WifiCommissioningServiceClient::try_new(&self.socket_path) else {
             return (
                 None,
@@ -319,15 +355,16 @@ impl WifiService {
                     socket_present: false,
                     version_info: None,
                 },
+                Some(format!("socket {} not found", self.socket_path.display())),
             );
         };
 
-        let availability = client.check_availability().await;
+        let (availability, cause) = client.check_availability().await;
 
         if matches!(availability, WifiAvailability::Available { .. }) {
-            (Some(client), availability)
+            (Some(client), availability, cause)
         } else {
-            (None, availability)
+            (None, availability, cause)
         }
     }
 }
@@ -513,17 +550,16 @@ mod tests {
         #[test]
         fn probe_error_has_no_version() {
             let probe = Err(anyhow::anyhow!("404 Not Found"));
-            assert_eq!(
-                WifiCommissioningServiceClient::availability(probe),
-                unavailable(None)
-            );
+            let (availability, cause) = WifiCommissioningServiceClient::availability(probe);
+            assert_eq!(availability, unavailable(None));
+            assert!(cause.is_some_and(|c| c.contains("404 Not Found")));
         }
 
         #[test]
         fn older_version_is_a_mismatch() {
             let probe = Ok(service_info("0.1.9", "wlan0"));
             assert_eq!(
-                WifiCommissioningServiceClient::availability(probe),
+                WifiCommissioningServiceClient::availability(probe).0,
                 unavailable(Some(version("0.1.9", true)))
             );
         }
@@ -531,17 +567,16 @@ mod tests {
         #[test]
         fn version_that_does_not_parse_has_no_version() {
             let probe = Ok(service_info("x", "wlan0"));
-            assert_eq!(
-                WifiCommissioningServiceClient::availability(probe),
-                unavailable(None)
-            );
+            let (availability, cause) = WifiCommissioningServiceClient::availability(probe);
+            assert_eq!(availability, unavailable(None));
+            assert!(cause.is_some());
         }
 
         #[test]
         fn empty_interface_is_unavailable() {
             let probe = Ok(service_info("0.2.1", ""));
             assert_eq!(
-                WifiCommissioningServiceClient::availability(probe),
+                WifiCommissioningServiceClient::availability(probe).0,
                 unavailable(Some(version("0.2.1", false)))
             );
         }
@@ -550,7 +585,7 @@ mod tests {
         fn mismatch_is_checked_before_the_interface() {
             let probe = Ok(service_info("0.1.9", ""));
             assert_eq!(
-                WifiCommissioningServiceClient::availability(probe),
+                WifiCommissioningServiceClient::availability(probe).0,
                 unavailable(Some(version("0.1.9", true)))
             );
         }
@@ -560,7 +595,7 @@ mod tests {
             for current in ["0.2.1", "1.0.0"] {
                 let probe = Ok(service_info(current, "wlan0"));
                 assert_eq!(
-                    WifiCommissioningServiceClient::availability(probe),
+                    WifiCommissioningServiceClient::availability(probe).0,
                     WifiAvailability::Available {
                         version: current.to_string(),
                         interface_name: "wlan0".to_string(),
@@ -624,7 +659,7 @@ mod tests {
         #[tokio::test]
         async fn availability_check_ends_unavailable() {
             let (_dir, client) = silent_wcs();
-            let availability = tokio::time::timeout(TEST_GUARD, client.check_availability())
+            let (availability, _) = tokio::time::timeout(TEST_GUARD, client.check_availability())
                 .await
                 .expect("availability check did not use the client timeout");
             assert_eq!(
