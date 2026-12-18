@@ -169,6 +169,7 @@ export function updateViewModelFromCore(): void {
 						status: coreViewModel.healthcheck.updateValidationStatus.status,
 					},
 					networkRollbackOccurred: coreViewModel.healthcheck.networkRollbackOccurred,
+					factoryResetResultAcked: coreViewModel.healthcheck.factoryResetResultAcked,
 					updateValidationAcked: coreViewModel.healthcheck.updateValidationAcked,
 				}
 			: null

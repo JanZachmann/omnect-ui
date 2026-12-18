@@ -21,6 +21,7 @@ test.describe('Version Mismatch', () => {
             status: 'valid',
           },
           networkRollbackOccurred: false,
+          factoryResetResultAcked: true,
         }),
       });
     });
@@ -58,6 +59,7 @@ test.describe('Version Mismatch', () => {
             status: 'valid',
           },
           networkRollbackOccurred: false,
+          factoryResetResultAcked: true,
         }),
       });
     });

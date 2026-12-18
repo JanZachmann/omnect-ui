@@ -108,7 +108,6 @@ where
     ) -> impl Responder {
         debug!("factory_reset() called: {body:?}");
 
-        marker::FACTORY_RESET_RESULT_ACKED.clear();
         let result = api.service_client.factory_reset(body.into_inner()).await;
 
         if result.is_ok() {
@@ -171,7 +170,6 @@ where
 
     pub async fn run_update(body: web::Json<RunUpdate>, api: web::Data<Self>) -> impl Responder {
         debug!("run_update() called with validate_iothub_connection: {body:?}");
-        marker::UPDATE_VALIDATION_ACKED.clear();
         handle_service_result(
             FirmwareService::run_update(&api.service_client, body.into_inner()).await,
             "run_update",

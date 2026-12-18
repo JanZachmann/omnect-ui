@@ -212,6 +212,9 @@ pub fn handle_ack_factory_reset_result(model: &mut Model) -> Command<Effect, Eve
     if let Some(factory_reset) = &mut model.factory_reset {
         factory_reset.result = None;
     }
+    if let Some(healthcheck) = &mut model.healthcheck {
+        healthcheck.factory_reset_result_acked = true;
+    }
 
     unauth_post!(
         Device,
@@ -226,6 +229,9 @@ pub fn handle_ack_factory_reset_result(model: &mut Model) -> Command<Effect, Eve
 /// Handle acknowledge update validation - clear the status
 pub fn handle_ack_update_validation(model: &mut Model) -> Command<Effect, Event> {
     model.update_validation_status = None;
+    if let Some(healthcheck) = &mut model.healthcheck {
+        healthcheck.update_validation_acked = true;
+    }
 
     unauth_post!(
         Device,
@@ -495,6 +501,18 @@ mod tests {
         }
 
         #[test]
+        fn sets_acked_flag_in_healthcheck() {
+            let mut model = Model {
+                healthcheck: Some(HealthcheckInfo::default()),
+                ..Default::default()
+            };
+
+            let _ = handle_ack_factory_reset_result(&mut model);
+
+            assert!(model.healthcheck.unwrap().factory_reset_result_acked);
+        }
+
+        #[test]
         fn handles_missing_factory_reset_gracefully() {
             let mut model = Model {
                 factory_reset: None,
@@ -553,6 +571,18 @@ mod tests {
             let _ = handle_ack_update_validation(&mut model);
 
             assert!(model.update_validation_status.is_none());
+        }
+
+        #[test]
+        fn sets_acked_flag_in_healthcheck() {
+            let mut model = Model {
+                healthcheck: Some(HealthcheckInfo::default()),
+                ..Default::default()
+            };
+
+            let _ = handle_ack_update_validation(&mut model);
+
+            assert!(model.healthcheck.unwrap().update_validation_acked);
         }
 
         #[test]

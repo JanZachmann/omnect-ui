@@ -129,13 +129,19 @@ watch(
 	}
 )
 
-// Watch for factory reset result (arrives via WebSocket after republish)
-// Use sessionStorage to suppress the modal within the same browser session — each new
-// session (new tab, new browser) starts fresh, so every client sees it once.
+// Watch for factory reset result (arrives via WebSocket after republish).
+// Combined watch like the update validation one below: the device-wide ack from the
+// healthcheck wins; sessionStorage is the fallback until the first healthcheck arrives.
 watch(
-	() => viewModel.factoryReset?.result,
-	(result) => {
-		if (result && result.status !== 'unknown' && !sessionStorage.getItem('factoryResetResultAcked')) {
+	[
+		() => viewModel.factoryReset?.result,
+		() => viewModel.healthcheck?.factoryResetResultAcked,
+	],
+	([result, ackedInHealthcheck]) => {
+		const notAcked = ackedInHealthcheck !== undefined
+			? !ackedInHealthcheck
+			: !sessionStorage.getItem('factoryResetResultAcked')
+		if (result && result.status !== 'unknown' && notAcked) {
 			// Snapshot once so the template is decoupled from the live ViewModel during close animation
 			factoryResetError.value = result.error ?? null
 			factoryResetContext.value = result.context ?? null

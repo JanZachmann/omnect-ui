@@ -259,6 +259,7 @@ export interface ViewModel {
 		versionInfo: VersionInfoType
 		updateValidationStatus: { status: string }
 		networkRollbackOccurred: boolean
+		factoryResetResultAcked: boolean
 		updateValidationAcked: boolean
 	} | null
 	isAuthenticated: boolean

@@ -77,6 +77,12 @@ pub fn handle_device_operation_response(
         model.device_operation_state = operation;
         model.reconnection_attempt = 0;
         model.device_went_offline = false;
+        // The results belong to the boot that ends now. The next boot does not count them
+        // as acked, so keeping them would show them again after the reconnection.
+        if let Some(factory_reset) = &mut model.factory_reset {
+            factory_reset.result = None;
+        }
+        model.update_validation_status = None;
         let mut spinner = OverlaySpinnerState::new(overlay_title).with_countdown(timeout_secs);
         if let Some(text) = overlay_text {
             spinner = spinner.with_text(text);
@@ -99,7 +105,10 @@ pub fn handle_device_operation_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{DEFAULT_FACTORY_RESET_TIMEOUT_SECS, DEFAULT_REBOOT_TIMEOUT_SECS};
+    use crate::types::{
+        DEFAULT_FACTORY_RESET_TIMEOUT_SECS, DEFAULT_REBOOT_TIMEOUT_SECS, FactoryReset,
+        FactoryResetResult, FactoryResetStatus, UpdateValidationStatus,
+    };
     use crux_time::protocol::{Duration as TimeDuration, TimeRequest};
 
     fn collect_time_effects(cmd: &mut Command<Effect, Event>) -> Vec<TimeRequest> {
@@ -198,5 +207,66 @@ mod tests {
             ),
             "factory reset timeout timer missing"
         );
+    }
+
+    fn model_with_results() -> Model {
+        Model {
+            factory_reset: Some(FactoryReset {
+                keys: vec!["network".into()],
+                result: Some(FactoryResetResult {
+                    status: FactoryResetStatus::Success,
+                    ..Default::default()
+                }),
+            }),
+            update_validation_status: Some(UpdateValidationStatus {
+                status: "Succeeded".into(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn started_operation_clears_results_and_keeps_keys() {
+        let mut model = model_with_results();
+
+        let _ = handle_device_operation_response(
+            Ok(()),
+            &mut model,
+            DeviceOperationState::Rebooting,
+            "Reboot initiated",
+            "Reboot initiated (connection lost)",
+            "Rebooting",
+            None,
+        );
+
+        let factory_reset = model
+            .factory_reset
+            .expect("factory reset keys were removed");
+        assert_eq!(factory_reset.keys, vec!["network".to_string()]);
+        assert!(factory_reset.result.is_none());
+        assert!(model.update_validation_status.is_none());
+    }
+
+    #[test]
+    fn failed_operation_keeps_results() {
+        let mut model = model_with_results();
+
+        let _ = handle_device_operation_response(
+            Err("Permission denied".into()),
+            &mut model,
+            DeviceOperationState::Rebooting,
+            "Reboot initiated",
+            "Reboot initiated (connection lost)",
+            "Rebooting",
+            None,
+        );
+
+        assert!(
+            model
+                .factory_reset
+                .and_then(|factory_reset| factory_reset.result)
+                .is_some()
+        );
+        assert!(model.update_validation_status.is_some());
     }
 }
