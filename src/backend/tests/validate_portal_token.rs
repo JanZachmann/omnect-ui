@@ -122,7 +122,7 @@ async fn validate_portal_token_fleet_observer_should_fail() {
 #[tokio::test]
 async fn validate_portal_token_provider_unavailable_should_return_503() {
     let api = make_api_with_error(|| {
-        VerifyTokenError::ProviderUnavailable(anyhow::anyhow!("Keycloak did not answer"))
+        VerifyTokenError::ProviderUnavailable(anyhow::anyhow!("connection refused"))
     });
     let resp = call_validate(api).await;
     assert_eq!(
@@ -130,7 +130,10 @@ async fn validate_portal_token_provider_unavailable_should_return_503() {
         actix_web::http::StatusCode::SERVICE_UNAVAILABLE
     );
     let body = test::read_body(resp).await;
-    assert!(String::from_utf8_lossy(&body).contains("Keycloak did not answer"));
+    assert_eq!(
+        body,
+        "Keycloak is not reachable or sent no valid realm key".as_bytes()
+    );
 }
 
 #[tokio::test]

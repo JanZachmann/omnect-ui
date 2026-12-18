@@ -8,7 +8,7 @@
 
 use crate::{
     config::AppConfig,
-    http_client::{handle_service_result, service_error_response},
+    http_client::{handle_service_result, is_timeout, service_error_response},
     keycloak_client::{SingleSignOnProvider, VerifyTokenError},
     omnect_device_service_client::{DeviceServiceClient, FactoryReset, RunUpdate},
     services::{
@@ -253,7 +253,12 @@ where
                 e.downcast_ref::<VerifyTokenError>(),
                 Some(VerifyTokenError::ProviderUnavailable(_))
             ) {
-                return HttpResponse::ServiceUnavailable().body(format!("{e:#}"));
+                let reason = if is_timeout(&e) {
+                    "Keycloak did not answer in time"
+                } else {
+                    "Keycloak is not reachable or sent no valid realm key"
+                };
+                return HttpResponse::ServiceUnavailable().body(reason);
             }
             return HttpResponse::Unauthorized().finish();
         }

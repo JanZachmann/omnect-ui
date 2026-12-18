@@ -329,11 +329,13 @@ test.describe('Authentication', () => {
       await page.route('**/require-set-password', async (route) => {
         await route.fulfill({ status: 200, contentType: 'application/json', body: 'true' });
       });
+      let validateCalls = 0;
       await page.route('**/token/validate', async (route) => {
+        validateCalls++;
         await route.fulfill({
           status: 503,
           contentType: 'text/plain',
-          body: 'identity provider not reachable: Keycloak did not answer within 10 s',
+          body: 'Keycloak did not answer in time',
         });
       });
       let discoveryRequested = false;
@@ -344,10 +346,11 @@ test.describe('Authentication', () => {
 
       await page.goto('/set-password');
 
-      await expect(page).toHaveURL(/\/login/);
       await expect(page.getByText(
-        'The portal login cannot be checked: identity provider not reachable: Keycloak did not answer within 10 s'
+        'The portal login cannot be checked: Keycloak did not answer in time'
       )).toBeVisible();
+      await expect(page.getByPlaceholder(/enter your password/i)).not.toBeVisible();
+      expect(validateCalls).toBe(1);
       // A new portal login would not help, so the OIDC user stays and Keycloak is not contacted.
       const oidcUser = await page.evaluate(() => localStorage.getItem('oidc.user:http://localhost:8080:omnect-ui'));
       expect(oidcUser).not.toBeNull();

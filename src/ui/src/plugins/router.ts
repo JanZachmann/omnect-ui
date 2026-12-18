@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory, START_LOCATION } from "vue-router"
+import { createRouter, createWebHistory } from "vue-router"
 import { login } from "../auth/auth-service"
 import { portalLoginFailedMessage, portalUnreachableMessage, validatePortalToken } from "../auth/validate-portal-token"
 import { useCore } from "../composables/useCore"
@@ -29,7 +29,7 @@ const router = createRouter({
 	routes
 })
 
-router.beforeEach(async (to, from) => {
+router.beforeEach(async (to) => {
 	const { viewModel, initialize, isInitialized } = useCore()
 
 	// Ensure core is initialized before checking any auth state
@@ -60,18 +60,15 @@ router.beforeEach(async (to, from) => {
 		// bypassed and the flag is never set.
 		const result = await validatePortalToken()
 		if (result.status !== "valid") {
-			// The first navigation has no page to stay on.
-			const cancel = from === START_LOCATION ? "/login" : false
 			const { showError } = useSnackbar()
 			if (result.status === "unreachable") {
 				showError(portalUnreachableMessage(result.reason))
-				return cancel
+				return false
 			}
 			try {
 				await login()
 			} catch (e) {
 				showError(portalLoginFailedMessage(e))
-				return cancel
 			}
 			return false
 		}
