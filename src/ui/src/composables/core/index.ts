@@ -17,6 +17,7 @@ import { readonly, type DeepReadonly } from 'vue'
 import {
 	viewModel,
 	isInitialized,
+	coreLoadError,
 	isSubscribed,
 	authToken,
 	wasmModule,
@@ -28,6 +29,8 @@ import {
 
 // Import effects processing
 import { processEffects } from './effects'
+
+import { useSnackbar } from '../useSnackbar'
 
 // Import WebSocket
 import { setEventSender as setWebSocketEventSender } from './websocket'
@@ -153,6 +156,7 @@ async function sendEventToCore(event: Event): Promise<void> {
 		await processEffects(effectsBytes)
 	} catch (error) {
 		console.error('Failed to send event to core:', error)
+		useSnackbar().showError(`Internal error in the UI: ${error}. Reload the page.`)
 	}
 }
 
@@ -230,7 +234,7 @@ async function initializeCore(): Promise<void> {
 			}
 		} catch (error) {
 			console.error('Failed to load Crux Core WASM module:', error)
-			console.log('Running in fallback mode without WASM')
+			coreLoadError.value = String(error)
 			// Set initialized flag even on error to prevent retry loops
 			isInitialized.value = true
 		}
@@ -279,6 +283,7 @@ export function useCore() {
 		// Initialization
 		initialize: initializeCore,
 		isInitialized: readonly(isInitialized),
+		coreLoadError: readonly(coreLoadError),
 
 		// Convenience methods for common events
 		login: (password: string) => sendEventToCore(new EventVariantAuth(new AuthEventVariantLogin(password))),

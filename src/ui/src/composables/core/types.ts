@@ -219,6 +219,7 @@ export type WifiStateType =
 		scanState: WifiScanStateType
 		scanResults: WifiNetworkType[]
 		savedNetworks: WifiSavedNetworkType[]
+		savedNetworksError: string | null
 		scanPollAttempt: number
 		connectPollAttempt: number
 	}
@@ -541,6 +542,7 @@ export function convertWifiState(state: WifiState): WifiStateType {
 				ssid: n.ssid,
 				flags: n.flags,
 			})),
+			savedNetworksError: s.saved_networks_error ?? null,
 			scanPollAttempt: s.scan_poll_attempt,
 			connectPollAttempt: s.connect_poll_attempt,
 		}

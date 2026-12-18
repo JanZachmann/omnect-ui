@@ -72,6 +72,11 @@ export const viewModel = reactive<ViewModel>({
 export const isInitialized = ref(false)
 
 /**
+ * Error from loading the WASM Core; the UI cannot work without it
+ */
+export const coreLoadError = ref<string | null>(null)
+
+/**
  * Whether we're subscribed to WebSocket channels
  */
 export const isSubscribed = ref(false)

@@ -23,3 +23,15 @@ test('login flow', async ({ page }) => {
   // Check for the login button
   await expect(page.getByRole('button', { name: /log in/i })).toBeVisible();
 });
+
+test('shows an error when the Core cannot be loaded', async ({ page }) => {
+  await mockConfig(page);
+  await page.route('**/*.wasm', (route) => route.abort());
+
+  await page.goto('/');
+
+  const error = page.getByTestId('core-load-error');
+  await expect(error).toBeVisible({ timeout: 10000 });
+  await expect(error.getByRole('button', { name: 'Reload' })).toBeVisible();
+  await expect(page.getByPlaceholder(/enter your password/i)).not.toBeVisible();
+});
