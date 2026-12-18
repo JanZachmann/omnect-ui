@@ -15,7 +15,12 @@ pub use omnect_ui_core::types::{
 };
 use reqwest::{Client, RequestBuilder};
 use serde::Serialize;
-use std::{fmt::Debug, path::Path, time::Duration};
+use std::{
+    fmt::Debug,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
 use trait_variant::make;
 
 // --- Client trait ---
@@ -136,7 +141,7 @@ impl WifiCommissioningServiceClient {
         let path_str = socket_path.to_string_lossy();
 
         if !socket_path.exists() {
-            info!("WiFi socket not found at {path_str}, WiFi management disabled");
+            log::debug!("WiFi socket not found at {path_str}");
             return None;
         }
 
@@ -238,6 +243,109 @@ impl WifiCommissioningClient for WifiCommissioningServiceClient {
         let body = self.get(Self::SERVICE_INFO_ENDPOINT).await?;
         serde_json::from_str(&body).context("failed to parse service info response")
     }
+}
+
+// --- Shared service state ---
+
+// wifi-commissioning-service can start after omnect-ui. Limits how often a request for the
+// availability probes the service again.
+const PROBE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Client and availability of wifi-commissioning-service, shared by all workers.
+///
+/// While the service is missing or does not answer, `availability` probes it again, at most
+/// once per `PROBE_INTERVAL`. A version mismatch, an empty interface name and an available
+/// service are final until omnect-ui restarts.
+pub struct WifiService {
+    socket_path: PathBuf,
+    state: Mutex<WifiServiceState>,
+}
+
+struct WifiServiceState {
+    client: Option<WifiCommissioningServiceClient>,
+    availability: WifiAvailability,
+    last_probe: Option<Instant>,
+}
+
+impl WifiService {
+    #[must_use]
+    pub fn new(socket_path: PathBuf) -> Self {
+        Self {
+            socket_path,
+            state: Mutex::new(WifiServiceState {
+                client: None,
+                availability: WifiAvailability::Unavailable {
+                    socket_present: false,
+                    version_info: None,
+                },
+                last_probe: None,
+            }),
+        }
+    }
+
+    pub async fn client(&self) -> Option<WifiCommissioningServiceClient> {
+        self.state.lock().await.client.clone()
+    }
+
+    pub async fn availability(&self) -> WifiAvailability {
+        {
+            let mut state = self.state.lock().await;
+            if !needs_probe(&state.availability, state.last_probe, Instant::now()) {
+                return state.availability.clone();
+            }
+            state.last_probe = Some(Instant::now());
+        }
+
+        // Probe without the lock: it can take up to the request timeout.
+        let (client, availability) = self.probe().await;
+
+        let mut state = self.state.lock().await;
+        // A probe that started earlier and ended later must not replace a final result.
+        if is_retryable(&state.availability) {
+            if state.availability != availability {
+                info!("WiFi availability: {availability:?}");
+            }
+            state.client = client;
+            state.availability = availability;
+        }
+        state.availability.clone()
+    }
+
+    async fn probe(&self) -> (Option<WifiCommissioningServiceClient>, WifiAvailability) {
+        let Some(client) = WifiCommissioningServiceClient::try_new(&self.socket_path) else {
+            return (
+                None,
+                WifiAvailability::Unavailable {
+                    socket_present: false,
+                    version_info: None,
+                },
+            );
+        };
+
+        let availability = client.check_availability().await;
+
+        if matches!(availability, WifiAvailability::Available { .. }) {
+            (Some(client), availability)
+        } else {
+            (None, availability)
+        }
+    }
+}
+
+/// The socket is missing or the service gave no usable version: it may still be starting.
+const fn is_retryable(availability: &WifiAvailability) -> bool {
+    matches!(
+        availability,
+        WifiAvailability::Unavailable {
+            version_info: None,
+            ..
+        }
+    )
+}
+
+fn needs_probe(availability: &WifiAvailability, last_probe: Option<Instant>, now: Instant) -> bool {
+    is_retryable(availability)
+        && last_probe.is_none_or(|last| now.duration_since(last) >= PROBE_INTERVAL)
 }
 
 #[cfg(test)]
@@ -554,6 +662,81 @@ mod tests {
             let resp: WifiServiceInfoResponse = serde_json::from_str(json).unwrap();
             assert_eq!(resp.interface_name, "wlan0");
             assert_eq!(resp.version, "0.2.1");
+        }
+    }
+
+    mod service_state {
+        use super::*;
+        use omnect_ui_core::types::VersionInfo;
+
+        fn unavailable(
+            socket_present: bool,
+            version_info: Option<VersionInfo>,
+        ) -> WifiAvailability {
+            WifiAvailability::Unavailable {
+                socket_present,
+                version_info,
+            }
+        }
+
+        fn mismatch() -> VersionInfo {
+            VersionInfo {
+                required: ">=0.2.1".to_string(),
+                current: "0.2.0".to_string(),
+                mismatch: true,
+            }
+        }
+
+        #[test]
+        fn missing_socket_and_failed_probe_are_retried() {
+            assert!(is_retryable(&unavailable(false, None)));
+            assert!(is_retryable(&unavailable(true, None)));
+        }
+
+        #[test]
+        fn known_version_and_available_are_final() {
+            assert!(!is_retryable(&unavailable(true, Some(mismatch()))));
+            assert!(!is_retryable(&WifiAvailability::Available {
+                version: "0.2.1".to_string(),
+                interface_name: "wlan0".to_string(),
+            }));
+        }
+
+        #[test]
+        fn probes_first_time_and_after_interval() {
+            let now = Instant::now();
+            let retryable = unavailable(true, None);
+            assert!(needs_probe(&retryable, None, now));
+            assert!(!needs_probe(
+                &retryable,
+                Some(now),
+                now + PROBE_INTERVAL / 2
+            ));
+            assert!(needs_probe(&retryable, Some(now), now + PROBE_INTERVAL));
+        }
+
+        #[test]
+        fn never_probes_a_final_state() {
+            assert!(!needs_probe(
+                &unavailable(true, Some(mismatch())),
+                None,
+                Instant::now()
+            ));
+        }
+
+        #[tokio::test]
+        async fn missing_socket_is_probed_again_after_interval() {
+            let service = WifiService::new(PathBuf::from("/tmp/nonexistent-wifi.sock"));
+            assert_eq!(service.availability().await, unavailable(false, None));
+            assert!(service.client().await.is_none());
+
+            let mut state = service.state.lock().await;
+            let first = state.last_probe.expect("probe time is set");
+            state.last_probe = first.checked_sub(PROBE_INTERVAL);
+            drop(state);
+
+            let _ = service.availability().await;
+            assert!(service.state.lock().await.last_probe.unwrap() >= first);
         }
     }
 }

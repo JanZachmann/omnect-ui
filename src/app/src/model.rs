@@ -81,6 +81,8 @@ pub struct Model {
 
     // WiFi state
     pub wifi_state: WifiState,
+    // Number of availability checks in a row that found the WiFi service not (yet) running
+    pub wifi_availability_retries: u32,
 }
 
 impl Model {

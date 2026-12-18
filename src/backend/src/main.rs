@@ -18,7 +18,7 @@ use crate::{
         certificate::{CertificateService, CreateCertPayload},
         network::NetworkConfigService,
     },
-    wifi_commissioning_client::{WifiAvailability, WifiCommissioningServiceClient},
+    wifi_commissioning_client::WifiService,
 };
 use actix_http::HttpService;
 use actix_multipart::form::MultipartFormConfig;
@@ -297,27 +297,6 @@ fn optimal_worker_count() -> usize {
     workers
 }
 
-async fn initialize_wifi_client() -> (Option<WifiCommissioningServiceClient>, WifiAvailability) {
-    let unavailable = WifiAvailability::Unavailable {
-        socket_present: false,
-        version_info: None,
-    };
-
-    let config = &AppConfig::get().wifi;
-
-    let Some(client) = WifiCommissioningServiceClient::try_new(&config.socket_path) else {
-        return (None, unavailable);
-    };
-
-    let availability = client.check_availability().await;
-
-    if matches!(availability, WifiAvailability::Available { .. }) {
-        (Some(client), availability)
-    } else {
-        (None, availability)
-    }
-}
-
 async fn run_server(
     service_client: OmnectDeviceServiceClient,
     ws_tx: broadcast::Sender<String>,
@@ -331,9 +310,8 @@ async fn run_server(
         .await
         .context("failed to create api")?;
 
-    let (wifi_client, wifi_availability) = initialize_wifi_client().await;
-    let wifi_data: Data<Option<WifiCommissioningServiceClient>> = Data::new(wifi_client);
-    let wifi_availability_data = Data::new(wifi_availability);
+    let wifi_data = Data::new(WifiService::new(AppConfig::get().wifi.socket_path.clone()));
+    let _ = wifi_data.availability().await;
 
     let tls_config = load_tls_config().context("failed to load tls config")?;
     let config = &AppConfig::get();
@@ -382,7 +360,6 @@ async fn run_server(
             .app_data(Data::new(api.clone()))
             .app_data(Data::new(static_files()))
             .app_data(wifi_data.clone())
-            .app_data(wifi_availability_data.clone())
             .service(ResourceFiles::new("/static", static_files()))
             .service(
                 web::scope("")
