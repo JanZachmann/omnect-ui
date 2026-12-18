@@ -2,8 +2,8 @@ import { Page, expect } from '@playwright/test';
 import { mockConfig, mockLoginSuccess, mockRequireSetPassword } from './mock-api';
 
 interface SetupOptions {
-  // When false, the factory-reset result and update-validation modals are not suppressed.
-  // Defaults to true so that most tests never accidentally show the modals.
+  // When false, the factory-reset result modal is not suppressed.
+  // Defaults to true so that most tests never accidentally show the modal.
   factoryResetResultAcked?: boolean;
   // When false, App.vue will not suppress the update validation modal watcher.
   // Defaults to true.
@@ -14,13 +14,16 @@ interface SetupOptions {
  * Mock the /healthcheck endpoint with a basic successful response.
  * Suitable for tests that don't exercise version-mismatch or rollback logic.
  *
- * updateValidationAcked defaults to true so that Core's combined watcher suppresses
- * the update-validation modal in tests that don't exercise that flow. Without this,
- * Core defaults the field to false which would override the sessionStorage flag and
- * show the modal when WebSocket replays a Recovered status from a prior test.
+ * The acked flags default to true so that the combined watchers in App.vue suppress
+ * the factory reset and update validation modals in tests that don't exercise those
+ * flows. Without this, Core defaults the fields to false which would override the
+ * sessionStorage flags and show a modal when WebSocket replays a result from a prior test.
  */
-export async function mockHealthcheck(page: Page, options: { updateValidationAcked?: boolean } = {}): Promise<void> {
-  const { updateValidationAcked = true } = options;
+export async function mockHealthcheck(
+  page: Page,
+  options: { factoryResetResultAcked?: boolean; updateValidationAcked?: boolean } = {},
+): Promise<void> {
+  const { factoryResetResultAcked = true, updateValidationAcked = true } = options;
   await page.route('**/healthcheck', async (route) => {
     await route.fulfill({
       status: 200,
@@ -29,6 +32,7 @@ export async function mockHealthcheck(page: Page, options: { updateValidationAck
         versionInfo: { current: '1.0.0', required: '1.0.0', mismatch: false },
         updateValidationStatus: { status: 'NoUpdate' },
         networkRollbackOccurred: false,
+        factoryResetResultAcked,
         updateValidationAcked,
       }),
     });
@@ -48,7 +52,7 @@ export async function setupAndLogin(page: Page, options: SetupOptions = {}) {
   await mockConfig(page);
   await mockLoginSuccess(page);
   await mockRequireSetPassword(page);
-  await mockHealthcheck(page, { updateValidationAcked });
+  await mockHealthcheck(page, { factoryResetResultAcked, updateValidationAcked });
   await page.route('**/version', route => route.fulfill({ status: 200, body: '0.0.0-test' }));
 
   // Mock initial network config to avoid errors

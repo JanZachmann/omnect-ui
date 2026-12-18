@@ -116,7 +116,8 @@ test.describe('Device Update', () => {
                 body: JSON.stringify({
                     versionInfo: { current: '4.0.24', required: '4.0.24', mismatch: false }, // Updated version
                     updateValidationStatus: { status: 'Succeeded' },
-                    networkRollbackOccurred: false
+                    networkRollbackOccurred: false,
+                    factoryResetResultAcked: true
                 })
             });
         }

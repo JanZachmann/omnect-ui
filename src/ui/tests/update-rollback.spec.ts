@@ -52,6 +52,7 @@ const mockRollbackHealthcheck = async (
           versionInfo: { current: '4.0.0', required: '4.0.0', mismatch: false },
           updateValidationStatus: { status: 'Recovered' },
           networkRollbackOccurred: false,
+          factoryResetResultAcked: true,
           updateValidationAcked: false,
         }),
       });
@@ -153,6 +154,7 @@ test.describe('Device Update Rollback', () => {
                     versionInfo: { current: '4.0.0', required: '4.0.0', mismatch: false }, // Back to old version
                     updateValidationStatus: { status: 'Recovered' },
                     networkRollbackOccurred: false,
+                    factoryResetResultAcked: true,
                     updateValidationAcked: false
                 })
             });
@@ -410,6 +412,7 @@ test.describe('Device Update Rollback', () => {
                     versionInfo: { current: '4.0.24', required: '4.0.24', mismatch: false },
                     updateValidationStatus: { status: 'Succeeded' },
                     networkRollbackOccurred: false,
+                    factoryResetResultAcked: true,
                     updateValidationAcked: false
                 })
             });

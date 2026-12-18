@@ -341,6 +341,7 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
             versionInfo: { required: '>=0.46.1', current: '0.46.1', mismatch: false },
             updateValidationStatus: { status: 'valid' },
             networkRollbackOccurred: healthcheckRollbackStatus,
+            factoryResetResultAcked: true,
           }),
         });
       });
@@ -472,6 +473,7 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
             versionInfo: { required: '>=0.46.1', current: '0.46.1', mismatch: false },
             updateValidationStatus: { status: 'valid' },
             networkRollbackOccurred: true,
+            factoryResetResultAcked: true,
           }),
         });
       });

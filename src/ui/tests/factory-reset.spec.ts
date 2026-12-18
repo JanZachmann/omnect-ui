@@ -119,6 +119,7 @@ test.describe('Device Factory Reset - Reconnection', () => {
             versionInfo: { current: '1.0.0', required: '1.0.0', mismatch: false },
             updateValidationStatus: { status: 'NoUpdate' },
             networkRollbackOccurred: false,
+            factoryResetResultAcked: false,
           })
         });
       }
