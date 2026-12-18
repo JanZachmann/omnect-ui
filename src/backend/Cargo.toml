@@ -90,6 +90,7 @@ mock = ["dep:mockall"]
 [dev-dependencies]
 mockall_double = "0.3"
 tempfile = "3.27"
+tokio = { version = "1.54", default-features = false, features = ["test-util"] }
 
 [build-dependencies]
 static-files = { version = "0.3", default-features = false }

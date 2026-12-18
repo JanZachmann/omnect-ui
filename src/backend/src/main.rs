@@ -223,11 +223,10 @@ async fn run_until_shutdown(
     }
 
     let service_client_clone = service_client.clone();
-    let rollback_task = tokio::spawn(async move {
-        if let Err(e) = NetworkConfigService::process_pending_rollback(service_client_clone).await {
-            error!("failed to process pending rollback: {e:#}");
-        }
-    });
+    let mut rollback_task = tokio::spawn(NetworkConfigService::process_pending_rollback(
+        service_client_clone,
+    ));
+    let mut rollback_error = None;
 
     let reason = tokio::select! {
         _ = tokio::signal::ctrl_c() => {
@@ -257,6 +256,11 @@ async fn run_until_shutdown(
                 Err(e) => error!("internal server task panicked: {e}"),
             }
             ShutdownReason::Shutdown
+        },
+        // The next start of the module finishes the rollback
+        Ok(Err(e)) = &mut rollback_task => {
+            rollback_error = Some(e);
+            ShutdownReason::Shutdown
         }
     };
 
@@ -271,6 +275,10 @@ async fn run_until_shutdown(
             error!("failed to shutdown service client: {e:#}");
         }
         info!("shutdown complete");
+    }
+
+    if let Some(e) = rollback_error {
+        return Err(e.context("failed to process pending rollback"));
     }
 
     Ok(reason)
