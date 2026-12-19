@@ -143,3 +143,29 @@ async fn validate_portal_token_invalid_token_should_return_401() {
     });
     assert_status(api, actix_web::http::StatusCode::UNAUTHORIZED).await;
 }
+
+#[tokio::test]
+async fn validate_portal_token_fleet_id_unavailable_should_return_503() {
+    let mut device_service_client_mock = DeviceServiceClient::default();
+    device_service_client_mock
+        .expect_fleet_id()
+        .returning(|| Box::pin(async { Err(anyhow::anyhow!("connection refused")) }));
+    let mut single_sign_on_provider_mock = SingleSignOnProvider::default();
+    single_sign_on_provider_mock
+        .expect_verify_token()
+        .returning(|_| {
+            let claims = make_claims("FleetOperator", "cp", Some(vec!["Fleet1"]));
+            Box::pin(async move { Ok(claims) })
+        });
+    let api = Api {
+        service_client: device_service_client_mock,
+        single_sign_on: single_sign_on_provider_mock,
+    };
+    let resp = call_validate(api).await;
+    assert_eq!(
+        resp.status(),
+        actix_web::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    let body = test::read_body(resp).await;
+    assert_eq!(body, "the fleet id of the device cannot be read".as_bytes());
+}
