@@ -1,3 +1,4 @@
+import { ErrorTimeout } from "oidc-client-ts"
 import { getUser, removeUser } from "./auth-service"
 
 export type PortalTokenResult =
@@ -46,5 +47,6 @@ export function portalLoginFailedMessage(e: unknown): string {
 }
 
 function errorText(e: unknown): string {
+	if (e instanceof ErrorTimeout) return "Keycloak did not answer in time"
 	return e instanceof Error ? e.message : String(e)
 }
