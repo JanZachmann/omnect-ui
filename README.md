@@ -97,6 +97,8 @@ Authorization applies in Portal SSO mode when validating Keycloak tokens:
 
 Additionally, the user's `tenant_list` claim must contain the configured tenant (default: `cp`).
 
+If the backend cannot read the device's `fleet_id` from omnect-device-service, it answers 503 instead of 401 and the UI shows the reason, because a new portal login would not help.
+
 ### Credential and Secret Storage
 
 | Secret | Path | Protection |
