@@ -9,6 +9,8 @@ use std::{fmt, time::Duration};
 use trait_variant::make;
 
 const REALM_INFO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Keycloak client of the UI, the same as in the OIDC config of the frontend.
+const CLIENT_ID: &str = "omnect-ui";
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct TokenClaims {
@@ -115,16 +117,48 @@ fn decoding_key_from_keycloak(base64_spki: &str) -> Result<DecodingKey> {
     DecodingKey::from_rsa_pem(pem.as_bytes()).context("failed to parse public key from PEM")
 }
 
-fn decode_claims(token: &str, pub_key: &DecodingKey) -> Result<TokenClaims> {
-    let mut validation = Validation::new(Algorithm::RS256);
-    // Keycloak tokens usually have these, but we don't strictly require them here
-    // as we only care about the custom claims if the token is valid.
-    validation.validate_exp = true;
-    validation.validate_aud = false;
-    validation.required_spec_claims.remove("iss");
-    validation.required_spec_claims.remove("aud");
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Audience {
+    Single(String),
+    Multiple(Vec<String>),
+}
 
-    Ok(decode::<TokenClaims>(token, pub_key, &validation)?.claims)
+#[derive(Deserialize)]
+struct AccessTokenClaims {
+    azp: Option<String>,
+    aud: Option<Audience>,
+    #[serde(flatten)]
+    claims: TokenClaims,
+}
+
+impl AccessTokenClaims {
+    /// `azp` names the client that got the token. `aud` may also list
+    /// clients whose roles the user holds, so it counts only without `azp`.
+    fn is_for(&self, client_id: &str) -> bool {
+        match (&self.azp, &self.aud) {
+            (Some(azp), _) => azp == client_id,
+            (None, Some(Audience::Single(aud))) => aud == client_id,
+            (None, Some(Audience::Multiple(auds))) => auds.iter().any(|aud| aud == client_id),
+            (None, None) => false,
+        }
+    }
+}
+
+fn decode_claims(token: &str, pub_key: &DecodingKey, realm_url: &str) -> Result<TokenClaims> {
+    let mut validation = Validation::new(Algorithm::RS256);
+    // Keycloak sets `iss` to the realm URL. A configured URL may end with '/'.
+    let issuer = realm_url.trim_end_matches('/');
+    validation.set_issuer(&[issuer.to_string(), format!("{issuer}/")]);
+    // `set_issuer` alone accepts a token without `iss`.
+    validation.set_required_spec_claims(&["exp", "iss"]);
+    // `aud` of a Keycloak access token often holds only other clients such as
+    // `account`; `is_for` checks the client.
+    validation.validate_aud = false;
+
+    let token = decode::<AccessTokenClaims>(token, pub_key, &validation)?.claims;
+    anyhow::ensure!(token.is_for(CLIENT_ID), "token not issued for {CLIENT_ID}");
+    Ok(token.claims)
 }
 
 impl SingleSignOnProvider for KeycloakProvider {
@@ -133,7 +167,7 @@ impl SingleSignOnProvider for KeycloakProvider {
             .realm_public_key()
             .await
             .map_err(VerifyTokenError::ProviderUnavailable)?;
-        decode_claims(token, &pub_key).map_err(VerifyTokenError::InvalidToken)
+        decode_claims(token, &pub_key, &self.realm_url).map_err(VerifyTokenError::InvalidToken)
     }
 }
 
@@ -188,16 +222,33 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
 
     const TOKEN_EXPIRE_HOURS: u64 = 2;
 
+    const TEST_REALM_URL: &str = "http://127.0.0.1:8080/realms/test";
+
     // Wrap TokenClaims with standard JWT fields
     #[derive(Serialize)]
     struct FullClaims<'a> {
         iat: u64,
         exp: u64,
         #[serde(flatten)]
+        standard: &'a serde_json::Value,
+        #[serde(flatten)]
         inner: &'a TokenClaims,
     }
 
-    fn sign_test_token(claims: &TokenClaims) -> String {
+    fn test_claims() -> TokenClaims {
+        TokenClaims {
+            roles: Some(vec!["FleetAdministrator".to_string()]),
+            tenant_list: Some(vec!["cp".to_string()]),
+            fleet_list: None,
+        }
+    }
+
+    /// Claims Keycloak sets in an access token of the UI client.
+    fn keycloak_claims(issuer: &str) -> serde_json::Value {
+        serde_json::json!({ "iss": issuer, "azp": CLIENT_ID, "aud": "account" })
+    }
+
+    fn sign_test_token(claims: &TokenClaims, standard: &serde_json::Value) -> String {
         let key = EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY_PEM.as_bytes())
             .expect("test private key should parse");
 
@@ -207,10 +258,18 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
         let full = FullClaims {
             iat,
             exp,
+            standard,
             inner: claims,
         };
 
         encode(&Header::new(Algorithm::RS256), &full, &key).expect("encoding should succeed")
+    }
+
+    fn decode_test_token(standard: &serde_json::Value, realm_url: &str) -> Result<TokenClaims> {
+        let token = sign_test_token(&test_claims(), standard);
+        let pub_key =
+            decoding_key_from_keycloak(TEST_KEYCLOAK_PUBLIC_KEY).expect("key should parse");
+        decode_claims(&token, &pub_key, realm_url)
     }
 
     #[test]
@@ -221,17 +280,7 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
 
     #[test]
     fn sign_and_verify_with_keycloak_key_format() {
-        let claims = TokenClaims {
-            roles: Some(vec!["FleetAdministrator".to_string()]),
-            tenant_list: Some(vec!["cp".to_string()]),
-            fleet_list: None,
-        };
-
-        let token = sign_test_token(&claims);
-
-        let pub_key =
-            decoding_key_from_keycloak(TEST_KEYCLOAK_PUBLIC_KEY).expect("key should parse");
-        let decoded = decode_claims(&token, &pub_key);
+        let decoded = decode_test_token(&keycloak_claims(TEST_REALM_URL), TEST_REALM_URL);
         assert!(decoded.is_ok(), "signature verification should succeed");
 
         let decoded_claims = decoded.unwrap();
@@ -243,6 +292,84 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
             decoded_claims.tenant_list.as_deref(),
             Some(["cp".to_string()].as_slice())
         );
+    }
+
+    #[test]
+    fn token_with_wrong_issuer_fails() {
+        let result = decode_test_token(
+            &keycloak_claims("http://127.0.0.1:8080/realms/other"),
+            TEST_REALM_URL,
+        );
+        assert!(result.is_err(), "token of another realm should be rejected");
+    }
+
+    #[test]
+    fn token_without_issuer_fails() {
+        let result = decode_test_token(&serde_json::json!({ "azp": CLIENT_ID }), TEST_REALM_URL);
+        assert!(result.is_err(), "token without iss should be rejected");
+    }
+
+    #[test]
+    fn realm_url_with_trailing_slash_accepts_token() {
+        let result = decode_test_token(
+            &keycloak_claims(TEST_REALM_URL),
+            &format!("{TEST_REALM_URL}/"),
+        );
+        assert!(result.is_ok(), "unexpected error: {result:?}");
+    }
+
+    #[test]
+    fn token_of_another_client_fails() {
+        let result = decode_test_token(
+            &serde_json::json!({ "iss": TEST_REALM_URL, "azp": "other", "aud": ["account"] }),
+            TEST_REALM_URL,
+        );
+        assert!(
+            result.is_err(),
+            "token of another client should be rejected"
+        );
+    }
+
+    #[test]
+    fn token_of_another_client_with_ui_audience_fails() {
+        let result = decode_test_token(
+            &serde_json::json!({ "iss": TEST_REALM_URL, "azp": "other", "aud": [CLIENT_ID] }),
+            TEST_REALM_URL,
+        );
+        assert!(
+            result.is_err(),
+            "token of another client should be rejected"
+        );
+    }
+
+    #[test]
+    fn token_without_client_fails() {
+        let result = decode_test_token(
+            &serde_json::json!({ "iss": TEST_REALM_URL }),
+            TEST_REALM_URL,
+        );
+        assert!(
+            result.is_err(),
+            "token without azp and aud should be rejected"
+        );
+    }
+
+    #[test]
+    fn token_with_client_in_audience_succeeds() {
+        let result = decode_test_token(
+            &serde_json::json!({ "iss": TEST_REALM_URL, "aud": ["account", CLIENT_ID] }),
+            TEST_REALM_URL,
+        );
+        assert!(result.is_ok(), "unexpected error: {result:?}");
+    }
+
+    #[test]
+    fn token_with_client_as_single_audience_succeeds() {
+        let result = decode_test_token(
+            &serde_json::json!({ "iss": TEST_REALM_URL, "aud": CLIENT_ID }),
+            TEST_REALM_URL,
+        );
+        assert!(result.is_ok(), "unexpected error: {result:?}");
     }
 
     #[test]
@@ -310,13 +437,9 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
 
     #[tokio::test]
     async fn verify_token_succeeds_with_realm_key() {
-        let claims = TokenClaims {
-            roles: Some(vec!["FleetAdministrator".to_string()]),
-            tenant_list: Some(vec!["cp".to_string()]),
-            fleet_list: None,
-        };
-        let token = sign_test_token(&claims);
+        let claims = test_claims();
         let url = serve(Some(realm_info_response())).await;
+        let token = sign_test_token(&claims, &keycloak_claims(&url));
 
         let verified = verify(url, &token).await.expect("token should be valid");
         assert_eq!(verified.tenant_list, claims.tenant_list);
