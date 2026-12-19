@@ -43,8 +43,8 @@ macro_rules! update_field {
 // Re-export http_helpers functions for macro use
 pub use crate::http_helpers::{
     BASE_URL, build_url, check_response_status, extract_error_message, extract_string_response,
-    handle_auth_error, handle_request_error, is_response_success, map_http_error,
-    parse_json_response, parse_json_response_any_status, process_json_response,
+    handle_auth_error, handle_background_auth_error, handle_request_error, is_response_success,
+    map_http_error, parse_json_response, parse_json_response_any_status, process_json_response,
     process_status_response,
 };
 
@@ -444,7 +444,7 @@ macro_rules! auth_get {
                     ))
                 })
         } else {
-            $crate::handle_auth_error($model, $action)
+            $crate::handle_background_auth_error($model, $action)
         }
     }};
 }
@@ -508,7 +508,8 @@ macro_rules! parse_ods_update {
             }
             Err(e) => {
                 log::error!("Failed to parse {}: {e}. JSON: {}", $label, $json);
-                $model.set_error_and_render(format!("Failed to parse {}: {e}", $label))
+                $model.set_background_error(format!("Failed to parse {}: {e}", $label));
+                crux_core::render::render()
             }
         }
     };
@@ -544,7 +545,7 @@ macro_rules! parse_ods_update {
 /// })
 /// ```
 ///
-/// Pattern 4: Custom success handler without loading state (for responses that don't set loading)
+/// Pattern 4: Background response: no loading state, an error goes to `background_error_message`
 /// ```ignore
 /// handle_response!(model, result, {
 ///     on_success: |m, info| {
@@ -609,19 +610,18 @@ macro_rules! handle_response {
         crux_core::render::render()
     }};
 
-    // Pattern 4: Only on_success without loading state (for HealthcheckResponse)
+    // Pattern 4: Background response (no loading state)
     ($model:expr, $result:expr, {
         on_success: |$success_model:ident, $value:tt| $success_body:block,
         no_loading: true $(,)?
     }) => {{
-        $model.clear_error();
         match $result {
             Ok($value) => {
                 let $success_model = $model;
                 $success_body
             }
             Err(e) => {
-                $model.error_message = Some(e);
+                $model.set_background_error(e);
             }
         }
         crux_core::render::render()

@@ -178,6 +178,29 @@ mod tests {
 
             assert_eq!(model.online_status, Some(OnlineStatus { iothub: true }));
         }
+
+        #[test]
+        fn invalid_payload_keeps_state_of_user_action() {
+            let mut model = Model {
+                is_loading: true,
+                error_message: Some("user error".into()),
+                ..Default::default()
+            };
+
+            let _ = handle(
+                WebSocketEvent::OnlineStatusUpdated("not json".into()),
+                &mut model,
+            );
+
+            assert!(model.is_loading);
+            assert_eq!(model.error_message, Some("user error".into()));
+            assert!(
+                model
+                    .background_error_message
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("Failed to parse OnlineStatus"))
+            );
+        }
     }
 
     mod factory_reset {

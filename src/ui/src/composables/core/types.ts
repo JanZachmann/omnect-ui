@@ -266,6 +266,7 @@ export interface ViewModel {
 	requiresPasswordSet: boolean
 	isLoading: boolean
 	errorMessage: string | null
+	backgroundErrorMessage: string | null
 	successMessage: string | null
 	isConnected: boolean
 	authToken: string | null

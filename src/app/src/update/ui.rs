@@ -13,6 +13,7 @@ use crate::{
 pub fn handle(event: UiEvent, model: &mut Model) -> Command<Effect, Event> {
     match event {
         UiEvent::ClearError => update_field!(model.error_message, None),
+        UiEvent::ClearBackgroundError => update_field!(model.background_error_message, None),
         UiEvent::ClearSuccess => update_field!(model.success_message, None),
         UiEvent::SetBrowserHostname(hostname) => {
             model.browser_hostname = Some(hostname);
@@ -66,6 +67,20 @@ mod tests {
         let _ = handle(UiEvent::ClearError, &mut model);
 
         assert_eq!(model.error_message, None);
+    }
+
+    #[test]
+    fn clear_background_error_keeps_error_message() {
+        let mut model = Model {
+            error_message: Some("user error".to_string()),
+            background_error_message: Some("background error".to_string()),
+            ..Default::default()
+        };
+
+        let _ = handle(UiEvent::ClearBackgroundError, &mut model);
+
+        assert_eq!(model.background_error_message, None);
+        assert_eq!(model.error_message, Some("user error".to_string()));
     }
 
     #[test]
@@ -142,15 +157,39 @@ mod tests {
     }
 
     #[test]
-    fn load_settings_response_error_sets_error_message() {
-        let mut model = Model::default();
+    fn load_settings_response_error_keeps_state_of_user_action() {
+        let mut model = Model {
+            is_loading: true,
+            error_message: Some("user error".to_string()),
+            ..Default::default()
+        };
 
         let _ = handle(
             UiEvent::LoadSettingsResponse(Err("fetch failed".to_string())),
             &mut model,
         );
 
-        assert_eq!(model.error_message, Some("fetch failed".to_string()));
+        assert!(model.is_loading);
+        assert_eq!(model.error_message, Some("user error".to_string()));
+        assert_eq!(
+            model.background_error_message,
+            Some("fetch failed".to_string())
+        );
+    }
+
+    #[test]
+    fn load_settings_response_success_keeps_error_of_user_action() {
+        let mut model = Model {
+            error_message: Some("user error".to_string()),
+            ..Default::default()
+        };
+
+        let _ = handle(
+            UiEvent::LoadSettingsResponse(Ok(TimeoutSettings::default())),
+            &mut model,
+        );
+
+        assert_eq!(model.error_message, Some("user error".to_string()));
     }
 
     #[test]

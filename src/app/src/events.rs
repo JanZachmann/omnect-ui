@@ -188,6 +188,7 @@ impl fmt::Debug for WifiEvent {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub enum UiEvent {
     ClearError,
+    ClearBackgroundError,
     ClearSuccess,
     SetBrowserHostname(String),
     LoadSettings,

@@ -176,6 +176,19 @@ where
     crux_core::render::render()
 }
 
+/// Like [`handle_auth_error`], for requests the user did not start (e.g. polls)
+pub fn handle_background_auth_error<M, E>(
+    model: &mut M,
+    action: &str,
+) -> crux_core::Command<crate::Effect, E>
+where
+    M: crate::model::ModelErrorHandler,
+    E: Send + 'static,
+{
+    model.set_background_error(format!("{action} failed: Not authenticated"));
+    crux_core::render::render()
+}
+
 /// Handle request creation error - sets error message and returns render command
 ///
 /// This is used when building an HTTP request fails (e.g., JSON serialization error).

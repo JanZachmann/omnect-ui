@@ -21,6 +21,20 @@ export async function mockConfig(page: Page) {
       body: `window.__APP_CONFIG__ = ${JSON.stringify(config)};`,
     });
   });
+
+  // The Core loads the settings at init and shows a failed load as an error. A context
+  // route, so that a page route of a test wins whatever the order of registration.
+  await page.context().route('**/api/settings', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(DEFAULT_TIMEOUT_SETTINGS),
+      });
+    } else {
+      await route.fallback();
+    }
+  });
 }
 
 export async function mockLoginSuccess(page: Page) {
