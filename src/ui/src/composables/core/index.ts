@@ -71,6 +71,7 @@ import {
 	WebSocketEventVariantSubscribeToChannels,
 	WebSocketEventVariantUnsubscribeFromChannels,
 	UiEventVariantClearError,
+	UiEventVariantClearBackgroundError,
 	UiEventVariantClearSuccess,
 	UiEventVariantSetBrowserHostname,
 	UiEventVariantSaveSettings,
@@ -319,6 +320,7 @@ export function useCore() {
 			sendEventToCore(new EventVariantWebSocket(new WebSocketEventVariantUnsubscribeFromChannels()))
 		},
 		clearError: () => sendEventToCore(new EventVariantUi(new UiEventVariantClearError())),
+		clearBackgroundError: () => sendEventToCore(new EventVariantUi(new UiEventVariantClearBackgroundError())),
 		clearSuccess: () => sendEventToCore(new EventVariantUi(new UiEventVariantClearSuccess())),
 
 		// Network form state management

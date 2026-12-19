@@ -21,6 +21,9 @@ export async function mockConfig(page: Page) {
       body: `window.__APP_CONFIG__ = ${JSON.stringify(config)};`,
     });
   });
+
+  // The Core loads the settings at init and shows a failed load as an error
+  await mockGetSettings(page);
 }
 
 export async function mockLoginSuccess(page: Page) {

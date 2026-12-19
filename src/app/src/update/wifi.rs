@@ -825,6 +825,26 @@ mod tests {
         }
 
         #[test]
+        fn scan_poll_without_token_keeps_state_of_user_action() {
+            let mut model = model_with_ready_state();
+            model.auth_token = None;
+            model.start_loading();
+            model.error_message = Some("user error".to_string());
+            if let WifiState::Ready { scan_state, .. } = &mut model.wifi_state {
+                *scan_state = WifiScanState::Scanning;
+            }
+
+            let _ = handle(WifiEvent::ScanPollTick, &mut model);
+
+            assert!(model.is_loading);
+            assert_eq!(model.error_message.as_deref(), Some("user error"));
+            assert_eq!(
+                model.background_error_message.as_deref(),
+                Some("WiFi scan results failed: Not authenticated")
+            );
+        }
+
+        #[test]
         fn scan_poll_timeout() {
             let mut model = model_with_ready_state();
             if let WifiState::Ready {

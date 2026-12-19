@@ -29,6 +29,7 @@ export const viewModel = reactive<ViewModel>({
 	requiresPasswordSet: false,
 	isLoading: false,
 	errorMessage: null,
+	backgroundErrorMessage: null,
 	successMessage: null,
 	isConnected: false,
 	authToken: null,

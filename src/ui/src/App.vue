@@ -12,13 +12,24 @@ import { isFactoryResetSuccess } from "./composables/core/types"
 import { useSnackbar } from "./composables/useSnackbar"
 import { useMessageWatchers } from "./composables/useMessageWatchers"
 
-const { snackbarState } = useSnackbar()
-const { viewModel, coreLoadError, ackRollback, ackFactoryResetResult, ackUpdateValidation, subscribeToChannels, unsubscribeFromChannels } = useCore()
+const { snackbarState, showError } = useSnackbar()
+const { viewModel, coreLoadError, clearBackgroundError, ackRollback, ackFactoryResetResult, ackUpdateValidation, subscribeToChannels, unsubscribeFromChannels } = useCore()
 
 // Enable automatic message watchers — suppress error toasts on pages that show errors inline
 useMessageWatchers({
 	suppressErrorToast: () => route.meta.inlineErrors === true
 })
+
+// Errors of background work go only to the toast, so they do not end the loading state of an action
+watch(
+	() => viewModel.backgroundErrorMessage,
+	(message) => {
+		if (message) {
+			showError(message)
+			clearBackgroundError()
+		}
+	}
+)
 
 const { lgAndUp } = useDisplay()
 const router = useRouter()

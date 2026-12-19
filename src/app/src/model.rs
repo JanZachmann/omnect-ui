@@ -11,6 +11,7 @@ use crate::types::{
 /// This allows HTTP helper functions to work with Model without directly depending on it.
 pub trait ModelErrorHandler {
     fn set_error(&mut self, error: String);
+    fn set_background_error(&mut self, error: String);
 }
 
 /// Application Model - the complete state
@@ -40,6 +41,9 @@ pub struct Model {
     // UI state
     pub is_loading: bool,
     pub error_message: Option<String>,
+    /// Error of work the user did not start (e.g. a WebSocket update or a poll). Kept apart
+    /// from `error_message`, so it does not end the loading state of a running user action.
+    pub background_error_message: Option<String>,
     pub success_message: Option<String>,
 
     // WebSocket state
@@ -110,6 +114,11 @@ impl Model {
         self.error_message = Some(error);
     }
 
+    /// Set the error of a background task, without touching the state of user actions
+    pub fn set_background_error(&mut self, error: String) {
+        self.background_error_message = Some(error);
+    }
+
     /// Set an error message, stop loading, and return a render command
     ///
     /// This is a convenience method that combines `set_error()` with `render()`,
@@ -148,5 +157,9 @@ impl Model {
 impl ModelErrorHandler for Model {
     fn set_error(&mut self, error: String) {
         Self::set_error(self, error);
+    }
+
+    fn set_background_error(&mut self, error: String) {
+        Self::set_background_error(self, error);
     }
 }

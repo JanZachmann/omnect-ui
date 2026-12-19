@@ -179,6 +179,7 @@ export function updateViewModelFromCore(): void {
 		viewModel.requiresPasswordSet = coreViewModel.requiresPasswordSet
 		viewModel.isLoading = coreViewModel.isLoading
 		viewModel.errorMessage = coreViewModel.errorMessage || null
+		viewModel.backgroundErrorMessage = coreViewModel.backgroundErrorMessage || null
 		viewModel.successMessage = coreViewModel.successMessage || null
 		viewModel.isConnected = coreViewModel.isConnected
 		viewModel.authToken = coreViewModel.authToken || null

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { NetworkTestHarness, DeviceNetwork } from './fixtures/network-test-harness';
+import { publishToWebsocket } from './fixtures/websocket';
 
 // Run all tests in this file serially to avoid WebSocket channel interference
 test.describe.configure({ mode: 'serial' });
@@ -194,6 +195,50 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
 
       await expect(page.getByText(message)).toBeVisible({ timeout: 5000 });
       await expect(saveButton).toBeEnabled();
+    });
+
+    test('background error does not end a running save', async ({ page }) => {
+      let releaseSave: () => void = () => {};
+      const saveHeld = new Promise<void>((resolve) => { releaseSave = resolve; });
+      await page.route('**/network', async (route) => {
+        if (route.request().method() === 'POST') {
+          await saveHeld;
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ rollbackTimeoutSeconds: 90, uiPort: 1977, rollbackEnabled: false }),
+          });
+        } else {
+          await route.continue();
+        }
+      });
+
+      await harness.setup(page, [
+        { name: 'eth0', ipv4: { addrs: [{ addr: 'localhost', dhcp: false, prefix_len: 24 }] } },
+        { name: 'eth1', mac: '00:11:22:33:44:56', ipv4: { addrs: [{ addr: '192.168.1.101', dhcp: false, prefix_len: 24 }] } }
+      ], 'eth1');
+
+      const ipInput = page.getByRole('textbox', { name: /IP Address/i }).first();
+      await expect(ipInput).toHaveValue('192.168.1.101');
+      await ipInput.fill('192.168.1.102');
+      const saveButton = page.locator('.v-window-item--active [data-cy=network-apply-button]');
+      await expect(saveButton).toBeEnabled();
+      await saveButton.click();
+      await expect(saveButton).toHaveClass(/v-btn--loading/);
+
+      try {
+        // A payload that does not parse makes the Core report a background error
+        await publishToWebsocket('TimeoutsV1', {});
+        await expect(page.getByText(/Failed to parse Timeouts/)).toBeVisible({ timeout: 5000 });
+        await expect(saveButton).toHaveClass(/v-btn--loading/);
+      } finally {
+        // The mock server replays the last message of a channel to later tests
+        await publishToWebsocket('TimeoutsV1', { wait_online_timeout: { nanos: 0, secs: 300 } });
+      }
+
+      releaseSave();
+      await expect(page.getByText('Network configuration updated')).toBeVisible({ timeout: 5000 });
+      await expect(saveButton).not.toHaveClass(/v-btn--loading/);
     });
 
     test('form fields not reset during editing (caret stability)', async ({ page }) => {
