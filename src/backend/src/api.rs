@@ -12,7 +12,9 @@ use crate::{
     keycloak_client::{SingleSignOnProvider, VerifyTokenError},
     omnect_device_service_client::{DeviceServiceClient, FactoryReset, RunUpdate},
     services::{
-        auth::{AuthorizationService, PasswordService, TokenManager},
+        auth::{
+            AuthorizationService, PasswordService, TokenManager, authorization::FleetIdUnavailable,
+        },
         firmware::FirmwareService,
         marker,
         network::{NetworkConfigRequest, NetworkConfigService},
@@ -255,6 +257,14 @@ where
                     "Keycloak did not answer in time"
                 } else {
                     "Keycloak is not reachable or sent no valid realm key"
+                };
+                return HttpResponse::ServiceUnavailable().body(reason);
+            }
+            if e.downcast_ref::<FleetIdUnavailable>().is_some() {
+                let reason = if is_timeout(&e) {
+                    "omnect-device-service did not answer in time"
+                } else {
+                    "the fleet id of the device cannot be read"
                 };
                 return HttpResponse::ServiceUnavailable().body(reason);
             }

@@ -8,6 +8,23 @@ use crate::{
     omnect_device_service_client::DeviceServiceClient,
 };
 use anyhow::{Result, bail, ensure};
+use std::fmt;
+
+/// The fleet id of the device could not be read, so the fleet membership of the user is unknown
+#[derive(Debug)]
+pub struct FleetIdUnavailable(anyhow::Error);
+
+impl fmt::Display for FleetIdUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "failed to get fleet id")
+    }
+}
+
+impl std::error::Error for FleetIdUnavailable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
 
 /// Service for authorization operations
 pub struct AuthorizationService;
@@ -73,7 +90,10 @@ impl AuthorizationService {
             let Some(fleet_list) = &claims.fleet_list else {
                 bail!("failed to authorize user: no fleet list in token");
             };
-            let fleet_id = service_client.fleet_id().await?;
+            let fleet_id = service_client
+                .fleet_id()
+                .await
+                .map_err(FleetIdUnavailable)?;
             ensure!(
                 fleet_list.contains(&fleet_id),
                 "failed to authorize user: insufficient permissions for fleet"
@@ -246,6 +266,36 @@ mod tests {
                     .unwrap_err()
                     .to_string()
                     .contains("no fleet list in token")
+            );
+        }
+
+        #[tokio::test]
+        async fn with_failed_fleet_id_request_fails_with_fleet_id_unavailable() {
+            let mut sso_mock = SingleSignOnProvider::default();
+            sso_mock.expect_verify_token().returning(|_| {
+                Box::pin(async {
+                    Ok(create_claims(
+                        Some(vec!["FleetOperator"]),
+                        Some(vec!["cp"]),
+                        Some(vec!["fleet-123"]),
+                    ))
+                })
+            });
+            let mut device_mock = DeviceServiceClient::default();
+            device_mock
+                .expect_fleet_id()
+                .returning(|| Box::pin(async { Err(anyhow::anyhow!("connection refused")) }));
+            let result = AuthorizationService::validate_token_and_claims(
+                &sso_mock,
+                &device_mock,
+                "valid_token",
+            )
+            .await;
+            assert!(
+                result
+                    .unwrap_err()
+                    .downcast_ref::<FleetIdUnavailable>()
+                    .is_some()
             );
         }
 
