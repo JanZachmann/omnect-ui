@@ -11,7 +11,7 @@ import {
   mockPortalAuth,
   mockTokenRefresh
 } from './fixtures/mock-api';
-import { mockHealthcheck, setupAndLogin } from './fixtures/test-setup';
+import { fillPasswordFields, mockHealthcheck, setupAndLogin } from './fixtures/test-setup';
 
 // requestTimeoutInSeconds in src/auth/oidc.ts
 const OIDC_REQUEST_TIMEOUT_MS = 10_000;
@@ -100,8 +100,7 @@ test.describe('Authentication', () => {
     await expect(page.getByRole('heading', { name: /set password/i })).toBeVisible();
 
     // Fill set-password form
-    await page.locator('input[type="password"]').nth(0).fill('new-password');
-    await page.locator('input[type="password"]').nth(1).fill('new-password');
+    await fillPasswordFields(page, ['new-password', 'new-password']);
     await page.getByRole('button', { name: /set password/i }).click();
 
     // SetPasswordResponse now authenticates directly (token in response body),
@@ -126,8 +125,7 @@ test.describe('Authentication', () => {
     await expect(page.getByRole('heading', { name: /set password/i })).toBeVisible();
 
     // Fill and submit
-    await page.locator('input[type="password"]').nth(0).fill('new-password');
-    await page.locator('input[type="password"]').nth(1).fill('new-password');
+    await fillPasswordFields(page, ['new-password', 'new-password']);
     await page.getByRole('button', { name: /set password/i }).click();
 
     // Should auto-authenticate via token in response and redirect to dashboard
@@ -197,8 +195,7 @@ test.describe('Authentication', () => {
     // Intercept the Keycloak redirect to verify it happens
     const oidcRedirect = page.waitForURL(/localhost:8080/, { timeout: 5000 }).catch(() => null);
 
-    await page.locator('input[type="password"]').nth(0).fill('new-password');
-    await page.locator('input[type="password"]').nth(1).fill('new-password');
+    await fillPasswordFields(page, ['new-password', 'new-password']);
     await page.getByRole('button', { name: /set password/i }).click();
 
     // Should redirect to Keycloak for re-authentication
@@ -227,8 +224,7 @@ test.describe('Authentication', () => {
     await page.goto('/set-password');
     await expect(page.getByRole('heading', { name: /set password/i })).toBeVisible();
 
-    await page.locator('input[type="password"]').nth(0).fill('new-password');
-    await page.locator('input[type="password"]').nth(1).fill('new-password');
+    await fillPasswordFields(page, ['new-password', 'new-password']);
     await page.getByRole('button', { name: /set password/i }).click();
 
     await expect(page.getByText(/The portal login cannot be opened/)).toBeVisible();
@@ -291,10 +287,7 @@ test.describe('Authentication', () => {
     // Fill update-password form
     await expect(page.getByText(/update password/i).first()).toBeVisible();
 
-    // Using nth to avoid strict mode violations with Vuetify icons having similar labels/aria-labels
-    await page.locator('input[type="password"]').nth(0).fill('password');
-    await page.locator('input[type="password"]').nth(1).fill('new-password');
-    await page.locator('input[type="password"]').nth(2).fill('new-password');
+    await fillPasswordFields(page, ['password', 'new-password', 'new-password']);
 
     await page.getByRole('button', { name: /set new password/i }).click();
 
@@ -483,8 +476,7 @@ test.describe('Authentication', () => {
       await page.goto('/');
       await expect(page.getByRole('heading', { name: /set password/i })).toBeVisible();
 
-      await page.locator('input[type="password"]').nth(0).fill('password1');
-      await page.locator('input[type="password"]').nth(1).fill('password2');
+      await fillPasswordFields(page, ['password1', 'password2']);
       await page.getByRole('button', { name: /set password/i }).click();
 
       await expect(page.getByText('Passwords do not match.')).toBeVisible();
@@ -501,8 +493,7 @@ test.describe('Authentication', () => {
       await page.goto('/');
       await expect(page.getByRole('heading', { name: /set password/i })).toBeVisible();
 
-      await page.locator('input[type="password"]').nth(0).fill('new-password');
-      await page.locator('input[type="password"]').nth(1).fill('new-password');
+      await fillPasswordFields(page, ['new-password', 'new-password']);
       await page.getByRole('button', { name: /set password/i }).click();
 
       await expect(page.getByText('failed to set password')).toBeVisible();
@@ -521,9 +512,7 @@ test.describe('Authentication', () => {
       await page.getByRole('button', { name: /change password/i }).click();
       await expect(page.getByText(/update password/i).first()).toBeVisible();
 
-      await page.locator('input[type="password"]').nth(0).fill('current');
-      await page.locator('input[type="password"]').nth(1).fill('new-pass1');
-      await page.locator('input[type="password"]').nth(2).fill('new-pass2');
+      await fillPasswordFields(page, ['current', 'new-pass1', 'new-pass2']);
       await page.getByRole('button', { name: /set new password/i }).click();
 
       await expect(page.getByText('Passwords do not match.')).toBeVisible();
@@ -543,9 +532,7 @@ test.describe('Authentication', () => {
       await page.getByRole('button', { name: /change password/i }).click();
       await expect(page.getByText(/update password/i).first()).toBeVisible();
 
-      await page.locator('input[type="password"]').nth(0).fill('wrong-current');
-      await page.locator('input[type="password"]').nth(1).fill('new-password');
-      await page.locator('input[type="password"]').nth(2).fill('new-password');
+      await fillPasswordFields(page, ['wrong-current', 'new-password', 'new-password']);
       await page.getByRole('button', { name: /set new password/i }).click();
 
       await expect(page.getByText('current password is not correct')).toBeVisible();

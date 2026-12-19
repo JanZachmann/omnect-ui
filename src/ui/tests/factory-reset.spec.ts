@@ -1,5 +1,5 @@
 import { type Page, test, expect } from '@playwright/test';
-import { setupAndLogin } from './fixtures/test-setup';
+import { fillPasswordFields, setupAndLogin } from './fixtures/test-setup';
 import { mockPortalAuth, mockSetPasswordSuccess } from './fixtures/mock-api';
 import { publishToWebsocket } from './fixtures/websocket';
 
@@ -143,8 +143,7 @@ test.describe('Device Factory Reset - Reconnection', () => {
     await expect(page.getByRole('heading', { name: 'Set Password' })).toBeVisible({ timeout: 5000 });
 
     // Set new password → authenticate → dashboard.
-    await page.locator('input[type="password"]').nth(0).fill('new-password');
-    await page.locator('input[type="password"]').nth(1).fill('new-password');
+    await fillPasswordFields(page, ['new-password', 'new-password']);
     await page.getByRole('button', { name: /set password/i }).click();
     await expect(page.getByText('Common Info')).toBeVisible({ timeout: 10000 });
 
