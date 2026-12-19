@@ -13,6 +13,9 @@ import {
 } from './fixtures/mock-api';
 import { mockHealthcheck, setupAndLogin } from './fixtures/test-setup';
 
+// requestTimeoutInSeconds in src/auth/oidc.ts
+const OIDC_REQUEST_TIMEOUT_MS = 10_000;
+
 test.describe('Authentication', () => {
   test.beforeEach(async ({ page }) => {
     await mockConfig(page);
@@ -369,6 +372,24 @@ test.describe('Authentication', () => {
 
       await expect(page.getByText(/The portal login cannot be opened/)).toBeVisible();
       await expect(page).toHaveURL(/\/login/);
+    });
+
+    test('shows an error when Keycloak does not answer the discovery request', async ({ page }) => {
+      await page.clock.install();
+      await page.route('**/require-set-password', async (route) => {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: 'true' });
+      });
+      // Never answer, so only the request timeout can end the request.
+      await page.route('**/.well-known/openid-configuration', () => {});
+      const discovery = page.waitForRequest('**/.well-known/openid-configuration');
+
+      await page.goto('/');
+      await discovery;
+      await page.clock.fastForward(OIDC_REQUEST_TIMEOUT_MS);
+
+      await expect(page.getByText(
+        'The portal login cannot be opened: Keycloak did not answer in time'
+      )).toBeVisible();
     });
 
     test('redirects to / when navigating to /set-password while already authenticated', async ({ page }) => {
