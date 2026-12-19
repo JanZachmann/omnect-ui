@@ -35,7 +35,7 @@ All external communication uses encrypted transports. Internal service communica
 | Browser ↔ Backend | bidirectional | HTTPS / WSS | 1977 (configurable) | TLS via rustls, self-signed certificate | UI serving and real-time WebSocket updates |
 | Backend → omnect-device-service | outbound | Unix domain socket | — | OS filesystem permissions | Device control: reboot, factory reset, network config, firmware update |
 | Backend → WiFi commissioning service | outbound | Unix domain socket | — | OS filesystem permissions | WiFi scan, connect, disconnect, forget |
-| Backend → Keycloak (optional) | outbound | HTTPS | configured via `KEYCLOAK_URL` | TLS + RS256 JWT signature verification | Portal SSO token validation |
+| Backend → Keycloak (optional) | outbound | HTTPS | configured via `KEYCLOAK_URL` | TLS + RS256 JWT signature, issuer and client check | Portal SSO token validation |
 | Internal publish endpoint | localhost only | HTTP | 8000 (configurable) | `X-API-Key` header (UUID, generated per instance) | Receives event publications from omnect-device-service |
 
 ### Transport Security
@@ -59,7 +59,7 @@ All external communication uses encrypted transports. Internal service communica
 When configured, Keycloak-based OIDC authentication gates the initial **Set Password** step:
 
 1. The frontend initiates an OIDC flow and obtains a token from Keycloak (RS256-signed JWT).
-2. The token is submitted to `POST /token/validate`. The backend fetches Keycloak's realm public key and verifies the RS256 signature. An invalid token gets 401. If the backend cannot get the key from Keycloak within 10 s, it answers 503 and the UI shows the reason.
+2. The token is submitted to `POST /token/validate`. The backend fetches Keycloak's realm public key and verifies the RS256 signature. It also checks that the issuer (`iss`) is the configured realm URL and that the token was issued for the `omnect-ui` client (`azp`, or `aud` when the token has no `azp`). An invalid token gets 401. If the backend cannot get the key from Keycloak within 10 s, it answers 503 and the UI shows the reason.
 3. If valid, the backend records a `portal_validated` flag in the session, allowing the user to call `POST /set-password`.
 4. From that point on the local password flow applies.
 
