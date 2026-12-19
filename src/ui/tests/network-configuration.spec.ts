@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { NetworkTestHarness, DeviceNetwork } from './fixtures/network-test-harness';
 
 // Run all tests in this file serially to avoid WebSocket channel interference
@@ -100,7 +100,10 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
 
       await expect(page.locator('#overlay')).not.toBeVisible({ timeout: 20000 });
       await expect(page).toHaveURL(/\/login/, { timeout: 10000 });
-      // Verify the rollback modal is displayed
+      // The rollback notice needs a session to be acknowledged, so it waits for login
+      await expect(page.getByText('Network Settings Rolled Back')).not.toBeVisible();
+      await page.getByPlaceholder(/enter your password/i).fill('password');
+      await page.getByRole('button', { name: /log in/i }).click();
       await expect(page.getByText('Network Settings Rolled Back')).toBeVisible();
     });
 
@@ -355,9 +358,7 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
   });
 
   test.describe('Rollback Persistence and State', () => {
-    test('rollback status is cleared after ack and does not reappear on re-login', async ({ page }) => {
-      let healthcheckRollbackStatus = true;
-
+    async function mockRollbackHealthcheck(page: Page, rollback: { occurred: boolean }) {
       await page.unroute('**/healthcheck');
       await page.route('**/healthcheck', async (route) => {
         await route.fulfill({
@@ -366,49 +367,76 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
           body: JSON.stringify({
             versionInfo: { required: '>=0.46.1', current: '0.46.1', mismatch: false },
             updateValidationStatus: { status: 'valid' },
-            networkRollbackOccurred: healthcheckRollbackStatus,
+            networkRollbackOccurred: rollback.occurred,
             factoryResetResultAcked: true,
+            updateValidationAcked: true,
           }),
         });
       });
+    }
 
+    // The page reload ends the mocked session, so the app starts on the login page.
+    async function openLoginPage(page: Page) {
+      const healthcheck = page.waitForResponse(resp => resp.url().endsWith('/healthcheck'));
+      await page.goto('/');
+      await healthcheck;
+      await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible();
+    }
+
+    async function login(page: Page) {
+      await page.getByPlaceholder(/enter your password/i).fill('password');
+      await page.getByRole('button', { name: /log in/i }).click();
+      await expect(page.getByText('Common Info')).toBeVisible({ timeout: 10000 });
+    }
+
+    test('rollback notice shows only after login and is cleared by the ack', async ({ page }) => {
+      const rollback = { occurred: true };
+      let ackCalls = 0;
+      await mockRollbackHealthcheck(page, rollback);
       await page.route('**/ack-rollback', async (route) => {
         if (route.request().method() === 'POST') {
-          healthcheckRollbackStatus = false;
+          ackCalls++;
+          rollback.occurred = false;
           await route.fulfill({ status: 200 });
         }
       });
 
-      await page.goto('/');
-      await expect(page.getByText('Network Settings Rolled Back')).toBeVisible({ timeout: 10000 });
-
-      await page.getByRole('button', { name: /ok/i }).click();
+      await openLoginPage(page);
       await expect(page.getByText('Network Settings Rolled Back')).not.toBeVisible();
-      await page.waitForTimeout(500);
 
-      await page.getByPlaceholder(/enter your password/i).fill('password');
-      await page.getByRole('button', { name: /log in/i }).click();
-      await expect(page.getByText('Common Info')).toBeVisible({ timeout: 10000 });
+      await login(page);
+      await expect(page.getByText('Network Settings Rolled Back')).toBeVisible();
 
-      await harness.setup(page, {
-        ipv4: {
-          addrs: [{ addr: 'localhost', dhcp: false, prefix_len: 24 }],
-          dns: ['8.8.8.8'],
-          gateways: ['192.168.1.1'],
-        },
+      const ack = page.waitForResponse(resp => resp.url().endsWith('/ack-rollback'));
+      await page.getByRole('button', { name: /ok/i }).click();
+      expect((await ack).status()).toBe(200);
+      await expect(page.getByText('Network Settings Rolled Back')).not.toBeVisible();
+      expect(ackCalls).toBe(1);
+
+      await openLoginPage(page);
+      await login(page);
+      await expect(page.getByText('Network Settings Rolled Back')).not.toBeVisible();
+    });
+
+    test('failed rollback ack shows the error and the notice comes back after login', async ({ page }) => {
+      await mockRollbackHealthcheck(page, { occurred: true });
+      await page.route('**/ack-rollback', async (route) => {
+        if (route.request().method() === 'POST') {
+          await route.fulfill({ status: 401, body: 'Invalid credentials' });
+        }
       });
 
-      await page.reload();
-      await expect(page.getByText('Network Settings Rolled Back')).not.toBeVisible({ timeout: 3000 });
+      await openLoginPage(page);
+      await login(page);
+      await expect(page.getByText('Network Settings Rolled Back')).toBeVisible();
 
-      await page.getByPlaceholder(/enter your password/i).fill('password');
-      await page.getByRole('button', { name: /log in/i }).click();
-      await expect(page.getByText('Common Info')).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: /ok/i }).click();
+      await expect(page.getByText('Invalid credentials')).toBeVisible();
       await expect(page.getByText('Network Settings Rolled Back')).not.toBeVisible();
 
-      await harness.navigateToNetwork(page);
-      await harness.navigateToAdapter(page, 'eth0');
-      await expect(page.getByText('eth0')).toBeVisible();
+      await openLoginPage(page);
+      await login(page);
+      await expect(page.getByText('Network Settings Rolled Back')).toBeVisible();
     });
 
     test('Static -> DHCP: Rollback should be DISABLED by default', async ({ page }) => {
@@ -508,6 +536,10 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await expect(page.getByText('Applying network settings')).toBeVisible();
 
       await expect(page.getByText('Automatic network rollback successful')).not.toBeVisible();
+      // The rollback notice waits for login
+      await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible({ timeout: 10000 });
+      await page.getByPlaceholder(/enter your password/i).fill('password');
+      await page.getByRole('button', { name: /log in/i }).click();
       await expect(page.getByText('The network settings were rolled back to the previous configuration')).toBeVisible({ timeout: 10000 });
     });
 
@@ -567,38 +599,22 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       // 3. Simulate Rollback Timeout
       await harness.simulateRollbackTimeout();
 
-      // UI should eventually show "Network Settings Rolled Back"
-      await expect(page.getByText('Network Settings Rolled Back')).toBeVisible({ timeout: 30000 });
-
-      // 4. Acknowledge Rollback
-      await page.getByRole('button', { name: /ok/i }).click();
-
-      // Verify rollback dialog is fully closed
+      // The rollback ends on the login page
+      await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible({ timeout: 30000 });
       await expect(page.getByText('Network Settings Rolled Back')).not.toBeVisible();
 
-      // Wait for the ack-rollback API call to complete and backend to process it
-      // This ensures the rollback flag is cleared before we reload
-      await page.waitForTimeout(2000);
-
-      // Navigate to localhost to avoid the 192.168.1.150 route and reload cleanly
+      // Navigate to localhost to avoid the 192.168.1.150 route, where login is not mocked
       await page.goto('/');
-      await page.waitForLoadState('domcontentloaded');
-
-      // Wait for the login page to be ready
-      await page.waitForTimeout(1000);
-
-      // Dismiss rollback dialog if it appears again (backend hasn't cleared flag yet)
-      const rollbackDialog = page.getByText('Network Settings Rolled Back');
-      if (await rollbackDialog.isVisible()) {
-        await page.getByRole('button', { name: /ok/i }).click();
-        await expect(rollbackDialog).not.toBeVisible();
-        await page.waitForTimeout(500);
-      }
-
-      // Re-login after navigation
       await page.getByPlaceholder(/enter your password/i).fill('password');
       await page.getByRole('button', { name: /log in/i }).click();
       await expect(page.getByText('Common Info')).toBeVisible({ timeout: 15000 });
+
+      // 4. Acknowledge Rollback, which needs the session
+      await expect(page.getByText('Network Settings Rolled Back')).toBeVisible({ timeout: 10000 });
+      const ack = page.waitForResponse(resp => resp.url().endsWith('/ack-rollback'));
+      await page.getByRole('button', { name: /ok/i }).click();
+      expect((await ack).status()).toBe(200);
+      await expect(page.getByText('Network Settings Rolled Back')).not.toBeVisible();
 
       // Navigate to the network page
       await harness.navigateToNetwork(page);

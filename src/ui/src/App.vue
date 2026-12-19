@@ -24,11 +24,15 @@ const { lgAndUp } = useDisplay()
 const router = useRouter()
 const route = useRoute()
 const showSideBar: Ref<boolean> = ref(lgAndUp.value)
-const showRollbackNotification: Ref<boolean> = ref(false)
 const showFactoryResetResultModal: Ref<boolean> = ref(false)
 const showUpdateValidationModal: Ref<boolean> = ref(false)
 
 const overlaySpinnerState = computed(() => viewModel.overlaySpinner)
+
+// /ack-rollback needs a session, so the notice waits for login
+const showRollbackNotification = computed(
+	() => viewModel.isAuthenticated && viewModel.healthcheck?.networkRollbackOccurred === true
+)
 
 // Build redirect URL for overlay spinner button
 const redirectUrl = computed(() => {
@@ -76,11 +80,6 @@ const updateSidebarVisibility = (visible: boolean) => {
 	showSideBar.value = visible
 }
 
-const acknowledgeRollback = () => {
-	ackRollback()
-	showRollbackNotification.value = false
-}
-
 const acknowledgeFactoryResetResult = () => {
 	// Mark as seen in this session so WebSocket replays don't re-show the modal
 	sessionStorage.setItem('factoryResetResultAcked', 'true')
@@ -117,16 +116,6 @@ watch(
 		}
 	},
     { immediate: true }
-)
-
-// Watch for network rollback status from healthcheck updates (e.g. after automatic rollback)
-watch(
-	() => viewModel.healthcheck?.networkRollbackOccurred,
-	(occurred) => {
-		if (occurred) {
-			showRollbackNotification.value = true
-		}
-	}
 )
 
 // Watch for factory reset result (arrives via WebSocket after republish).
@@ -191,14 +180,14 @@ watch(
         </div>
       </DialogContent>
     </v-dialog>
-    <v-dialog v-model="showRollbackNotification" max-width="500" persistent>
+    <v-dialog :model-value="showRollbackNotification" max-width="500" persistent>
       <DialogContent title="Network Settings Rolled Back" dialog-type="Warning" :show-close="false">
         <div class="flex flex-col gap-4 mb-4">
           <p>
             The network settings were rolled back to the previous configuration because the new settings could not be confirmed.
           </p>
           <div class="flex justify-end">
-            <v-btn color="primary" @click="acknowledgeRollback">OK</v-btn>
+            <v-btn color="primary" @click="ackRollback">OK</v-btn>
           </div>
         </div>
       </DialogContent>
