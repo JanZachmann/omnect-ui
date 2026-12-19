@@ -133,13 +133,15 @@ struct AccessTokenClaims {
 }
 
 impl AccessTokenClaims {
+    /// `azp` names the client that got the token. `aud` may also list
+    /// clients whose roles the user holds, so it counts only without `azp`.
     fn is_for(&self, client_id: &str) -> bool {
-        self.azp.as_deref() == Some(client_id)
-            || match &self.aud {
-                Some(Audience::Single(aud)) => aud == client_id,
-                Some(Audience::Multiple(auds)) => auds.iter().any(|aud| aud == client_id),
-                None => false,
-            }
+        match (&self.azp, &self.aud) {
+            (Some(azp), _) => azp == client_id,
+            (None, Some(Audience::Single(aud))) => aud == client_id,
+            (None, Some(Audience::Multiple(auds))) => auds.iter().any(|aud| aud == client_id),
+            (None, None) => false,
+        }
     }
 }
 
@@ -150,8 +152,8 @@ fn decode_claims(token: &str, pub_key: &DecodingKey, realm_url: &str) -> Result<
     validation.set_issuer(&[issuer.to_string(), format!("{issuer}/")]);
     // `set_issuer` alone accepts a token without `iss`.
     validation.set_required_spec_claims(&["exp", "iss"]);
-    // Keycloak puts the client of an access token into `azp`; `aud` often holds
-    // only other clients such as `account`. `is_for` checks both.
+    // `aud` of a Keycloak access token often holds only other clients such as
+    // `account`; `is_for` checks the client.
     validation.validate_aud = false;
 
     let token = decode::<AccessTokenClaims>(token, pub_key, &validation)?.claims;
@@ -320,6 +322,18 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
     fn token_of_another_client_fails() {
         let result = decode_test_token(
             &serde_json::json!({ "iss": TEST_REALM_URL, "azp": "other", "aud": ["account"] }),
+            TEST_REALM_URL,
+        );
+        assert!(
+            result.is_err(),
+            "token of another client should be rejected"
+        );
+    }
+
+    #[test]
+    fn token_of_another_client_with_ui_audience_fails() {
+        let result = decode_test_token(
+            &serde_json::json!({ "iss": TEST_REALM_URL, "azp": "other", "aud": [CLIENT_ID] }),
             TEST_REALM_URL,
         );
         assert!(
