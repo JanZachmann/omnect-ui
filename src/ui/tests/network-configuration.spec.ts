@@ -468,7 +468,7 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await mockRollbackHealthcheck(page, { occurred: true });
       await page.route('**/ack-rollback', async (route) => {
         if (route.request().method() === 'POST') {
-          await route.fulfill({ status: 401, body: 'Invalid credentials' });
+          await route.fulfill({ status: 500, body: 'failed to remove the rollback marker' });
         }
       });
 
@@ -477,7 +477,7 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await expect(page.getByText('Network Settings Rolled Back')).toBeVisible();
 
       await page.getByRole('button', { name: /ok/i }).click();
-      await expect(page.getByText('Invalid credentials')).toBeVisible();
+      await expect(page.getByText('failed to remove the rollback marker')).toBeVisible();
       await expect(page.getByText('Network Settings Rolled Back')).not.toBeVisible();
 
       await openLoginPage(page);

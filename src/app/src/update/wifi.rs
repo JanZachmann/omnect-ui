@@ -856,6 +856,27 @@ mod tests {
         }
 
         #[test]
+        fn scan_poll_stops_after_the_session_expired() {
+            let mut model = model_with_ready_state();
+            if let WifiState::Ready { scan_state, .. } = &mut model.wifi_state {
+                *scan_state = WifiScanState::Scanning;
+            }
+
+            let _ = crate::update::update(
+                Event::Auth(crate::events::AuthEvent::Unauthorized(Box::new(
+                    Event::Wifi(WifiEvent::ScanResultsResponse(Err(
+                        crate::SESSION_EXPIRED_MESSAGE.into(),
+                    ))),
+                ))),
+                &mut model,
+            );
+            let mut cmd = handle(WifiEvent::ScanPollTick, &mut model);
+
+            cmd.expect_done();
+            assert!(model.background_error_message.is_none());
+        }
+
+        #[test]
         fn scan_poll_timeout() {
             let mut model = model_with_ready_state();
             if let WifiState::Ready {

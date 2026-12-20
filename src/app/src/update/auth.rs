@@ -2,11 +2,11 @@ use base64::prelude::*;
 use crux_core::{Command, render::render};
 
 use crate::{
-    Effect, auth_post, auth_post_basic,
+    Effect, SESSION_EXPIRED_MESSAGE, auth_post, auth_post_basic,
     events::{AuthEvent, Event, WifiEvent},
     handle_response,
     model::Model,
-    types::{AuthToken, SetPasswordRequest, UpdatePasswordRequest, WifiState},
+    types::{AuthToken, SetPasswordRequest, UpdatePasswordRequest, UploadState, WifiState},
     unauth_post,
 };
 
@@ -103,6 +103,28 @@ pub fn handle(event: AuthEvent, model: &mut Model) -> Command<Effect, Event> {
             model.auth_token = Some(token);
             model.is_authenticated = true;
             post_auth_commands(model)
+        }
+
+        AuthEvent::SessionExpired => {
+            if !model.is_authenticated {
+                return Command::done();
+            }
+            model.invalidate_session();
+            // An upload sends the session cookie, so the backend rejects it as well
+            if model.firmware_upload_state == UploadState::Uploading {
+                model.firmware_upload_state = UploadState::Failed(SESSION_EXPIRED_MESSAGE.into());
+                model.overlay_spinner.clear();
+            }
+            model.set_error(SESSION_EXPIRED_MESSAGE.into());
+            render()
+        }
+
+        AuthEvent::Unauthorized(response) => {
+            // The session message is shown once, by SessionExpired, also for a background request
+            let background_error = model.background_error_message.clone();
+            let response_cmd = super::update(*response, model);
+            model.background_error_message = background_error;
+            Command::all([response_cmd, handle(AuthEvent::SessionExpired, model)])
         }
     }
 }
@@ -516,6 +538,192 @@ mod tests {
 
             assert!(!model.is_loading);
             assert_eq!(model.error_message, Some("Server error".into()));
+        }
+    }
+
+    mod session_expiry {
+        use super::*;
+        use crate::{
+            events::{DeviceEvent, UiEvent},
+            types::{NetworkFormData, NetworkFormState, OverlaySpinnerState, TimeoutSettings},
+            update::update,
+        };
+        use crux_http::protocol::{HttpResponse, HttpResult};
+
+        fn logged_in() -> Model {
+            Model {
+                auth_token: Some("expired-token".into()),
+                is_authenticated: true,
+                ..Default::default()
+            }
+        }
+
+        /// Answers the HTTP request of `cmd` with `status` and returns the event it sends
+        fn respond(mut cmd: Command<Effect, Event>, status: u16) -> Event {
+            let mut request = cmd
+                .effects()
+                .find_map(|e| match e {
+                    Effect::Http(_) => Some(e.expect_http()),
+                    _ => None,
+                })
+                .expect("HTTP request");
+            request
+                .resolve(HttpResult::Ok(
+                    HttpResponse::status(status)
+                        .body("Invalid credentials")
+                        .build(),
+                ))
+                .expect("resolve HTTP request");
+            cmd.events().next().expect("response event")
+        }
+
+        #[test]
+        fn unauthorized_action_logs_out_with_one_message() {
+            let mut model = logged_in();
+            let cmd = update(
+                Event::Ui(UiEvent::SaveSettings(TimeoutSettings::default())),
+                &mut model,
+            );
+
+            let event = respond(cmd, 401);
+            assert!(matches!(
+                &event,
+                Event::Auth(AuthEvent::Unauthorized(inner))
+                    if **inner == Event::Ui(UiEvent::SaveSettingsResponse(Err(
+                        SESSION_EXPIRED_MESSAGE.into()
+                    )))
+            ));
+
+            let _ = update(event, &mut model);
+            assert!(!model.is_authenticated);
+            assert!(model.auth_token.is_none());
+            assert!(!model.is_loading);
+            assert_eq!(model.error_message, Some(SESSION_EXPIRED_MESSAGE.into()));
+            assert!(model.background_error_message.is_none());
+        }
+
+        #[test]
+        fn unauthorized_background_request_logs_out() {
+            let mut model = logged_in();
+            let cmd = update(Event::Wifi(WifiEvent::GetStatus), &mut model);
+
+            let event = respond(cmd, 401);
+            let _ = update(event, &mut model);
+
+            assert!(!model.is_authenticated);
+            assert!(model.auth_token.is_none());
+            assert_eq!(model.error_message, Some(SESSION_EXPIRED_MESSAGE.into()));
+            assert!(model.background_error_message.is_none());
+        }
+
+        #[test]
+        fn session_expired_ends_a_running_upload() {
+            let mut model = Model {
+                firmware_upload_state: UploadState::Uploading,
+                overlay_spinner: OverlaySpinnerState::new("Uploading firmware..."),
+                ..logged_in()
+            };
+
+            let _ = handle(AuthEvent::SessionExpired, &mut model);
+
+            assert!(!model.is_authenticated);
+            assert_eq!(
+                model.firmware_upload_state,
+                UploadState::Failed(SESSION_EXPIRED_MESSAGE.into())
+            );
+            assert!(!model.overlay_spinner.is_visible());
+            assert_eq!(model.error_message, Some(SESSION_EXPIRED_MESSAGE.into()));
+        }
+
+        #[test]
+        fn other_errors_keep_the_session() {
+            let mut model = logged_in();
+            let cmd = update(
+                Event::Ui(UiEvent::SaveSettings(TimeoutSettings::default())),
+                &mut model,
+            );
+
+            let event = respond(cmd, 500);
+            assert!(matches!(
+                event,
+                Event::Ui(UiEvent::SaveSettingsResponse(Err(_)))
+            ));
+
+            let _ = update(event, &mut model);
+            assert!(model.is_authenticated);
+        }
+
+        #[test]
+        fn wrong_login_password_is_a_normal_error() {
+            let mut model = Model::default();
+            let cmd = handle(
+                AuthEvent::Login {
+                    password: "wrong".into(),
+                },
+                &mut model,
+            );
+
+            let event = respond(cmd, 401);
+            assert!(matches!(
+                event,
+                Event::Auth(AuthEvent::LoginResponse(Err(_)))
+            ));
+        }
+
+        #[test]
+        fn acknowledge_sends_the_session_token() {
+            let mut model = logged_in();
+            let mut cmd = update(Event::Device(DeviceEvent::AckRollback), &mut model);
+
+            cmd.expect_render().expect_http_with(|op| {
+                assert_eq!(op.url, "https://relative/ack-rollback");
+                assert!(
+                    op.headers
+                        .iter()
+                        .any(|h| h.name.eq_ignore_ascii_case("authorization")
+                            && h.value == "Bearer expired-token")
+                );
+            });
+        }
+
+        #[test]
+        fn failed_request_state_is_reset() {
+            let form = NetworkFormData::default();
+            let mut model = Model {
+                network_form_state: NetworkFormState::Submitting {
+                    adapter_name: "eth0".into(),
+                    form_data: form.clone(),
+                    original_data: form,
+                    errors: std::collections::HashMap::new(),
+                },
+                ..logged_in()
+            };
+
+            let _ = update(
+                Event::Auth(AuthEvent::Unauthorized(Box::new(Event::Device(
+                    DeviceEvent::SetNetworkConfigResponse(Err(SESSION_EXPIRED_MESSAGE.into())),
+                )))),
+                &mut model,
+            );
+
+            assert!(!model.is_authenticated);
+            assert!(matches!(
+                model.network_form_state,
+                NetworkFormState::Editing { .. }
+            ));
+        }
+
+        #[test]
+        fn session_expired_without_session_changes_nothing() {
+            let mut model = Model {
+                error_message: Some("previous".into()),
+                ..Default::default()
+            };
+
+            let mut cmd = handle(AuthEvent::SessionExpired, &mut model);
+
+            cmd.expect_done();
+            assert_eq!(model.error_message, Some("previous".into()));
         }
     }
 }
