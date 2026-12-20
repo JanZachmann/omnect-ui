@@ -1,4 +1,4 @@
-use crate::services::network::RollbackRunning;
+use crate::services::network::PendingRollback;
 use actix_web::HttpResponse;
 use anyhow::{Context, Result, ensure};
 use log::error;
@@ -100,7 +100,7 @@ where
 
 #[must_use]
 pub fn service_error_response(e: &anyhow::Error) -> HttpResponse {
-    if e.is::<RollbackRunning>() {
+    if e.is::<PendingRollback>() {
         HttpResponse::Conflict().body(e.to_string())
     } else if is_timeout(e) {
         HttpResponse::GatewayTimeout().body(e.to_string())
@@ -210,12 +210,14 @@ mod tests {
     use actix_web::{body::to_bytes, http::StatusCode};
 
     #[tokio::test]
-    async fn rollback_running_is_a_conflict() {
-        let response = service_error_response(&RollbackRunning.into());
+    async fn pending_rollback_is_a_conflict() {
+        for pending in [PendingRollback::Waiting, PendingRollback::Started] {
+            let body = pending.to_string();
+            let response = service_error_response(&pending.into());
 
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let body = to_bytes(response.into_body()).await.unwrap();
-        assert_eq!(body, RollbackRunning.to_string());
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            assert_eq!(to_bytes(response.into_body()).await.unwrap(), body);
+        }
     }
 
     #[test]
