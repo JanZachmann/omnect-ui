@@ -2,7 +2,7 @@
 import { onMounted, ref } from "vue"
 import { useRouter } from "vue-router"
 import { handleRedirectCallback } from "../auth/auth-service"
-import { portalUnreachableMessage, validatePortalToken } from "../auth/validate-portal-token"
+import { portalCallbackFailedMessage, portalUnreachableMessage, validatePortalToken } from "../auth/validate-portal-token"
 import OmnectLogo from "../components/branding/OmnectLogo.vue"
 
 const router = useRouter()
@@ -21,9 +21,10 @@ onMounted(async () => {
 		} else {
 			errorMsg.value = "You are not authorized."
 		}
-		loading.value = false
 	} catch (e) {
-		errorMsg.value = "An error occurred while checking permissions. Please try again."
+		errorMsg.value = portalCallbackFailedMessage(e)
+	} finally {
+		loading.value = false
 	}
 })
 </script>

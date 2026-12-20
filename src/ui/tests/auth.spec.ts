@@ -385,6 +385,23 @@ test.describe('Authentication', () => {
       )).toBeVisible();
     });
 
+    test('shows the reason when the portal login callback fails', async ({ page }) => {
+      let discoveryRequested = false;
+      await page.route('**/.well-known/openid-configuration', async (route) => {
+        discoveryRequested = true;
+        await route.abort();
+      });
+
+      // No login was started in this browser, so no stored state matches.
+      await page.goto('/auth-callback?code=test-code&state=unknown-state');
+
+      await expect(page.getByText(
+        'The portal login failed: No matching state found in storage'
+      )).toBeVisible();
+      await expect(page.getByText('Loading...')).not.toBeVisible();
+      expect(discoveryRequested).toBe(false);
+    });
+
     test('redirects to / when navigating to /set-password while already authenticated', async ({ page }) => {
       // Scenarios 6 & 7: session cookie restores authentication on load.
       // Guard must short-circuit before the Keycloak check and redirect home.
