@@ -26,9 +26,10 @@ watch(() => viewModel.networkFormDirty, (isDirty, wasDirty) => {
   }
 })
 
-// Navigation guard to prevent leaving page with unsaved changes
+// Navigation guard to prevent leaving page with unsaved changes.
+// Without a session the changes cannot be saved, so the way to the login page stays open.
 onBeforeRouteLeave((to, _from, next) => {
-  if (viewModel.networkFormDirty === true) {
+  if (viewModel.networkFormDirty === true && viewModel.isAuthenticated) {
     showNavigationDialog.value = true
     pendingRoute = to // Save the destination route
     next(false) // Block navigation

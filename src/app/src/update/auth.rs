@@ -106,15 +106,20 @@ pub fn handle(event: AuthEvent, model: &mut Model) -> Command<Effect, Event> {
         }
 
         AuthEvent::SessionExpired => {
-            if !model.is_authenticated {
-                return Command::done();
-            }
-            model.invalidate_session();
-            // An upload sends the session cookie, so the backend rejects it as well
-            if model.firmware_upload_state == UploadState::Uploading {
+            // Also after the session ended: the upload's own 401 can come after another one
+            let upload_ended = model.firmware_upload_state == UploadState::Uploading;
+            if upload_ended {
                 model.firmware_upload_state = UploadState::Failed(SESSION_EXPIRED_MESSAGE.into());
                 model.overlay_spinner.clear();
             }
+            if !model.is_authenticated {
+                return if upload_ended {
+                    render()
+                } else {
+                    Command::done()
+                };
+            }
+            model.invalidate_session();
             model.set_error(SESSION_EXPIRED_MESSAGE.into());
             render()
         }
@@ -684,6 +689,23 @@ mod tests {
                             && h.value == "Bearer expired-token")
                 );
             });
+        }
+
+        #[test]
+        fn upload_401_after_the_session_ended_ends_the_upload() {
+            let mut model = Model {
+                firmware_upload_state: UploadState::Uploading,
+                overlay_spinner: OverlaySpinnerState::new("Uploading firmware..."),
+                ..Default::default()
+            };
+
+            let _ = handle(AuthEvent::SessionExpired, &mut model);
+
+            assert_eq!(
+                model.firmware_upload_state,
+                UploadState::Failed(SESSION_EXPIRED_MESSAGE.into())
+            );
+            assert!(!model.overlay_spinner.is_visible());
         }
 
         #[test]
