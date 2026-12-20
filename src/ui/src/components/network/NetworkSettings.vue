@@ -89,6 +89,8 @@ watch(() => viewModel.shouldShowRollbackModal, (shouldShow) => {
     }
 })
 
+const rollbackTimeoutSecs = computed(() => viewModel.timeoutSettings.networkRollbackTimeoutSecs)
+
 const switchingToDhcp = computed(() => !props.networkAdapter?.ipv4?.addrs[0]?.dhcp && isDHCP.value)
 
 const restoreSettings = () => {
@@ -138,7 +140,7 @@ const submitNetworkConfig = async (includeRollback: boolean) => {
 
     const config = new NetworkConfigRequest(
         props.isCurrentConnection,
-        props.networkAdapter.ipv4?.addrs[0]?.addr !== ipAddress.value,
+        !isDHCP.value && props.networkAdapter.ipv4?.addrs[0]?.addr !== ipAddress.value,
         props.networkAdapter.name,
         isDHCP.value,
         isDHCP.value ? null : (ipAddress.value || null),
@@ -198,10 +200,10 @@ const errors = computed(() => {
           </v-checkbox>
           <div class="text-body-small text-medium-emphasis ml-8">
             <template v-if="switchingToDhcp">
-              Not recommended for DHCP: You won't know the new IP address, making it difficult to confirm the change before the 90 second timeout triggers a rollback.
+              Not recommended for DHCP: You won't know the new IP address, making it difficult to confirm the change before the {{ rollbackTimeoutSecs }} second timeout triggers a rollback.
             </template>
             <template v-else>
-              If you can't reach the new IP and log in within 90 seconds, the device will automatically restore the previous configuration.
+              If you can't reach the new IP and log in within {{ rollbackTimeoutSecs }} seconds, the device will automatically restore the previous configuration.
             </template>
           </div>
                 </v-card-text>
