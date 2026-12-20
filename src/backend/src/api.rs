@@ -303,20 +303,23 @@ where
 
     pub async fn ack_rollback() -> impl Responder {
         debug!("ack_rollback() called");
-        marker::NETWORK_ROLLBACK_OCCURRED.clear();
-        HttpResponse::Ok().finish()
+        handle_service_result(marker::NETWORK_ROLLBACK_OCCURRED.clear(), "ack_rollback")
     }
 
     pub async fn ack_factory_reset_result() -> impl Responder {
         debug!("ack_factory_reset_result() called");
-        marker::FACTORY_RESET_RESULT_ACKED.set_or_log();
-        HttpResponse::Ok().finish()
+        handle_service_result(
+            marker::FACTORY_RESET_RESULT_ACKED.set(),
+            "ack_factory_reset_result",
+        )
     }
 
     pub async fn ack_update_validation() -> impl Responder {
         debug!("ack_update_validation() called");
-        marker::UPDATE_VALIDATION_ACKED.set_or_log();
-        HttpResponse::Ok().finish()
+        handle_service_result(
+            marker::UPDATE_VALIDATION_ACKED.set(),
+            "ack_update_validation",
+        )
     }
 
     fn session_token(session: Session, token_manager: web::Data<TokenManager>) -> HttpResponse {

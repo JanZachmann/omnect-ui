@@ -1034,7 +1034,9 @@ mod tests {
             });
 
             let result = NetworkConfigService::process_pending_rollback(client).await;
-            marker::NETWORK_ROLLBACK_OCCURRED.clear();
+            marker::NETWORK_ROLLBACK_OCCURRED
+                .clear()
+                .expect("failed to clear marker");
 
             assert!(result.is_ok(), "{result:?}");
             assert!(kept.load(std::sync::atomic::Ordering::SeqCst));
@@ -1066,7 +1068,9 @@ mod tests {
 
             let result = NetworkConfigService::process_pending_rollback(client).await;
             let occurred = marker::NETWORK_ROLLBACK_OCCURRED.exists();
-            marker::NETWORK_ROLLBACK_OCCURRED.clear();
+            marker::NETWORK_ROLLBACK_OCCURRED
+                .clear()
+                .expect("failed to clear marker");
 
             assert!(result.is_ok(), "{result:?}");
             assert!(occurred);
