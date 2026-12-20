@@ -265,7 +265,7 @@ omnect UI can discover and manage WiFi networks when the WiFi commissioning serv
 1. Navigate to the **Network** section and open the **WiFi** panel
 2. Click **Scan** to discover nearby networks; each result shows the SSID and signal strength (1–4 bars based on RSSI)
 3. Click a network to open the **Connect** dialog, enter the password, and press **Connect**
-4. Connection status (Idle / Connecting / Connected / Failed) is shown in real time
+4. Connection status (Idle / Connecting / Connected / Failed) is shown in real time. When the status cannot be read, an error is shown instead
 
 #### Managing Saved Networks
 
