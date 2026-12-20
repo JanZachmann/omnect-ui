@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { NetworkTestHarness, DeviceNetwork } from './fixtures/network-test-harness';
 import { publishToWebsocket } from './fixtures/websocket';
+import { DEFAULT_TIMEOUT_SETTINGS, mockGetSettings } from './fixtures/mock-api';
 
 // Run all tests in this file serially to avoid WebSocket channel interference
 test.describe.configure({ mode: 'serial' });
@@ -525,28 +526,55 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await page.waitForURL('https://192.168.1.150:5173/', { timeout: 10000 });
     });
 
-    test('DHCP -> Static (Same IP): Rollback should be ENABLED', async ({ page }) => {
+    test('DHCP -> Static (Same IP): saves without the rollback dialog', async ({ page }) => {
       await harness.setup(page, { ipv4: { addrs: [{ addr: 'localhost', dhcp: true, prefix_len: 24 }] } });
       await expect(page.getByLabel('DHCP')).toBeChecked();
 
       await page.getByLabel('Static').click({ force: true });
       // IP is auto-filled with current IP ('localhost'), do NOT change it.
-      await page.locator('.v-window-item--active [data-cy=network-apply-button]').click();
+      await harness.saveAndVerify(page);
 
-      // Verify Modal
-      await expect(page.getByText('Confirm Network Configuration Change')).toBeVisible();
+      await expect(page.getByText('Confirm Network Configuration Change')).not.toBeVisible();
+      expect(harness.getRollbackState().enabled).toBe(false);
+      await expect(page.locator('#overlay')).not.toBeVisible();
+    });
 
-      // Verify Checkbox is CHECKED
-      await expect(page.getByRole('checkbox', { name: /Enable automatic rollback/i })).toBeChecked();
+    test('DHCP kept with a typed IP left in the field: DNS change saves without the rollback dialog', async ({ page }) => {
+      await harness.setup(page, { ipv4: { addrs: [{ addr: 'localhost', dhcp: true, prefix_len: 24 }] } });
 
-      // Apply changes
-      await page.locator('[data-cy=network-confirm-apply-button]').click();
+      // DNS first, so that the form stays dirty and the typed IP stays in the field
+      await page.getByRole('textbox', { name: 'DNS Servers' }).fill('1.1.1.1');
+      await page.getByLabel('Static').click({ force: true });
+      await page.getByRole('textbox', { name: /IP Address/i }).fill('192.168.1.150');
+      await page.getByLabel('DHCP').click({ force: true });
+      await expect(page.getByRole('textbox', { name: /IP Address/i })).toHaveValue('192.168.1.150');
 
-      // Verify overlay appears with countdown label
-      await expect(page.locator('#overlay').getByText('Automatic rollback in:')).toBeVisible({ timeout: 10000 });
+      const request = page.waitForRequest(req => req.url().endsWith('/network') && req.method() === 'POST');
+      await harness.saveAndVerify(page);
 
-      // Healthcheck succeeds at the same IP (no redirect) — overlay should clear
-      await expect(page.locator('#overlay')).not.toBeVisible({ timeout: 15000 });
+      expect((await request).postDataJSON().ipChanged).toBe(false);
+      await expect(page.getByText('Confirm Network Configuration Change')).not.toBeVisible();
+      await expect(page.locator('#overlay')).not.toBeVisible();
+      await expect(page.getByRole('textbox', { name: /IP Address/i })).toHaveValue('localhost');
+    });
+
+    test('DNS and gateway change on the current adapter saves without the rollback dialog', async ({ page }) => {
+      await harness.setup(page, {
+        ipv4: {
+          addrs: [{ addr: 'localhost', dhcp: false, prefix_len: 24 }],
+          dns: ['8.8.8.8'],
+          gateways: ['192.168.1.1'],
+        },
+      });
+      await expect(page.getByText('This is your current connection')).toBeVisible();
+
+      await page.getByRole('textbox', { name: 'DNS Servers' }).fill('8.8.8.8\n1.1.1.1');
+      await page.getByRole('textbox', { name: 'Gateways' }).fill('192.168.1.254');
+      await harness.saveAndVerify(page);
+
+      await expect(page.getByText('Confirm Network Configuration Change')).not.toBeVisible();
+      expect(harness.getRollbackState().enabled).toBe(false);
+      await expect(page.locator('#overlay')).not.toBeVisible();
     });
 
     test('Rollback should show MODAL not SNACKBAR when connection is restored at old IP', async ({ page }) => {
@@ -1190,5 +1218,41 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await harness.navigateToAdapter(page, 'eth1');
       await expect(page.getByText('This is your current connection')).not.toBeVisible();
     });
+  });
+});
+
+test.describe('Network Configuration - Rollback Timeout Setting', () => {
+  const rollbackTimeoutSecs = 45;
+  let harness: NetworkTestHarness;
+
+  test.beforeEach(async ({ page }) => {
+    // A page route, registered before the Core loads the settings at init
+    await mockGetSettings(page, { ...DEFAULT_TIMEOUT_SETTINGS, networkRollbackTimeoutSecs: rollbackTimeoutSecs });
+    harness = new NetworkTestHarness();
+    await harness.setupWithLogin(page);
+  });
+
+  test.afterEach(() => {
+    harness.reset();
+  });
+
+  test('rollback dialog shows the configured timeout for an IP change', async ({ page }) => {
+    await harness.setup(page, { ipv4: { addrs: [{ addr: 'localhost', dhcp: false, prefix_len: 24 }] } });
+
+    await page.getByRole('textbox', { name: /IP Address/i }).fill('192.168.1.150');
+    await page.locator('.v-window-item--active [data-cy=network-apply-button]').click();
+
+    await expect(page.getByText('Confirm Network Configuration Change')).toBeVisible();
+    await expect(page.getByText(`log in within ${rollbackTimeoutSecs} seconds`)).toBeVisible();
+  });
+
+  test('rollback dialog shows the configured timeout when switching to DHCP', async ({ page }) => {
+    await harness.setup(page, { ipv4: { addrs: [{ addr: 'localhost', dhcp: false, prefix_len: 24 }] } });
+
+    await page.getByLabel('DHCP').click({ force: true });
+    await page.locator('.v-window-item--active [data-cy=network-apply-button]').click();
+
+    await expect(page.getByText('Confirm Network Configuration Change')).toBeVisible();
+    await expect(page.getByText(`before the ${rollbackTimeoutSecs} second timeout`)).toBeVisible();
   });
 });

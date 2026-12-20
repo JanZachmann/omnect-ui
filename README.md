@@ -307,7 +307,7 @@ When changing network settings that affect your current connection, omnect UI pr
 **When does this apply:**
 
 The confirmation dialog appears when you:
-- Change the static IP address of the adapter you're currently connected to, OR
+- Change the IP address of the adapter you're currently connected to, OR
 - Switch from static IP to DHCP on the adapter you're currently connected to
 
 **How it works:**
@@ -315,9 +315,9 @@ The confirmation dialog appears when you:
 1. When you attempt a change that affects your connection, a confirmation dialog appears
 2. You can choose to enable automatic rollback protection (enabled by default and recommended)
 3. If enabled:
-   - **For static IP changes**: You have 90 seconds to access the device at the new IP address. An overlay with a countdown timer will guide you to the new address. You must log in at the new IP address to confirm the change works.
-   - **For DHCP changes**: You have 90 seconds to find and access the new DHCP-assigned IP (check your DHCP server or device console). The overlay will show a countdown.
-   - If you don't access the new address and log in within 90 seconds, the device automatically restores the previous network configuration. The browser will attempt to reconnect to the original address.
+   - **For static IP changes**: You have the configured rollback timeout (default 90 s, see [Settings](#settings)) to access the device at the new IP address. An overlay with a countdown timer will guide you to the new address. You must log in at the new IP address to confirm the change works.
+   - **For DHCP changes**: Within the same timeout you must find and access the new DHCP-assigned IP (check your DHCP server or device console). The overlay will show a countdown.
+   - If you don't access the new address and log in before the timeout ends, the device automatically restores the previous network configuration. The browser will attempt to reconnect to the original address.
 4. If disabled:
    - Changes are applied immediately without automatic rollback protection
    - **For static IP changes**: An overlay appears with a button to navigate to the new IP address
@@ -329,6 +329,7 @@ The confirmation dialog appears when you:
 
 - Automatic rollback only applies when changing settings on the adapter you're currently connected through
 - Changes to other network adapters don't trigger the rollback mechanism
+- Changes that keep the IP address (gateway, DNS servers, subnet mask, or DHCP to static with the same IP) are saved directly, without the confirmation dialog and without rollback
 - While a rollback restores the previous configuration, the device refuses every network change; save again when the rollback is finished
 - When switching to DHCP, the new IP address cannot be known in advance - you must check your DHCP server or device console
 - The rollback feature requires physical or console access to recover if network access is lost and rollback fails

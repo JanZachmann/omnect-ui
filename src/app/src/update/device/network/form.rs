@@ -47,7 +47,7 @@ pub fn handle_network_form_update(
     let parsed: Result<NetworkFormData, _> = serde_json::from_str(form_data_json);
 
     match parsed {
-        Ok(form_data) => {
+        Ok(mut form_data) => {
             if let NetworkFormState::Editing {
                 adapter_name,
                 original_data,
@@ -58,6 +58,13 @@ pub fn handle_network_form_update(
                 if adapter_name != &form_data.name {
                     // Silently ignore updates from non-active adapters
                     return crux_core::render::render();
+                }
+
+                // DHCP sets these fields, so values left from a static edit do not count
+                if form_data.dhcp {
+                    form_data.ip_address.clone_from(&original_data.ip_address);
+                    form_data.subnet_mask.clone_from(&original_data.subnet_mask);
+                    form_data.gateways.clone_from(&original_data.gateways);
                 }
 
                 let mut errors = HashMap::new();
@@ -106,11 +113,11 @@ fn compute_rollback_modal_state(
         return (false, false);
     }
 
-    // Check if switching to DHCP
     let switching_to_dhcp = !original_data.dhcp && form_data.dhcp;
+    let ip_changed = form_data.ip_address != original_data.ip_address;
 
-    // Show modal when any setting changed on current adapter
-    let should_show = form_data != original_data;
+    // The backend rolls back only these changes, so only they get the rollback option
+    let should_show = ip_changed || switching_to_dhcp;
 
     // Default rollback enabled: true UNLESS switching to DHCP (then false)
     let default_enabled = !switching_to_dhcp;
@@ -237,6 +244,44 @@ mod tests {
         }
 
         #[test]
+        fn dhcp_update_ignores_values_left_in_dhcp_managed_fields() {
+            let original_data = NetworkFormData {
+                name: "eth0".to_string(),
+                ip_address: "192.168.1.100".to_string(),
+                dhcp: true,
+                subnet_mask: "255.255.255.0".to_string(),
+                dns: vec!["8.8.8.8".to_string()],
+                gateways: vec!["192.168.1.1".to_string()],
+            };
+
+            let mut changed_data = original_data.clone();
+            changed_data.ip_address = "192.168.1.150".to_string();
+            changed_data.subnet_mask = "255.255.0.0".to_string();
+            changed_data.gateways = vec!["192.168.1.254".to_string()];
+
+            let mut model = Model {
+                network_form_state: NetworkFormState::Editing {
+                    adapter_name: "eth0".to_string(),
+                    form_data: original_data.clone(),
+                    original_data: original_data.clone(),
+                    errors: HashMap::new(),
+                },
+                ..Default::default()
+            };
+
+            let _ = handle_network_form_update(
+                &serde_json::to_string(&changed_data).unwrap(),
+                &mut model,
+            );
+
+            let NetworkFormState::Editing { form_data, .. } = &model.network_form_state else {
+                panic!("form must stay in editing state");
+            };
+            assert_eq!(*form_data, original_data);
+            assert!(!model.network_form_dirty);
+        }
+
+        #[test]
         fn reset_restarts_edit_from_original_adapter_data() {
             let adapter = create_test_network_adapter("eth0", "192.168.1.100", false);
 
@@ -329,61 +374,105 @@ mod tests {
     mod rollback_modal_flags {
         use super::*;
 
-        fn create_network_status_with_adapter(name: &str, ip: &str) -> NetworkStatus {
-            NetworkStatus {
-                network_status: vec![DeviceNetwork {
-                    name: name.to_string(),
-                    mac: "00:11:22:33:44:55".to_string(),
-                    online: true,
-                    file: Some("/etc/network/interfaces".to_string()),
-                    ipv4: InternetProtocol {
-                        addrs: vec![IpAddress {
-                            addr: ip.to_string(),
-                            dhcp: false,
-                            prefix_len: 24,
-                        }],
-                        dns: vec![],
-                        gateways: vec![],
-                    },
-                }],
-            }
-        }
-
-        #[test]
-        fn shows_modal_when_ip_changed_on_current_adapter() {
-            let network_status = create_network_status_with_adapter("eth0", "192.168.1.100");
-
-            let original_data = NetworkFormData {
+        fn static_form_data() -> NetworkFormData {
+            NetworkFormData {
                 name: "eth0".to_string(),
                 ip_address: "192.168.1.100".to_string(),
                 dhcp: false,
                 subnet_mask: "255.255.255.0".to_string(),
-                dns: vec![],
-                gateways: vec![],
-            };
+                dns: vec!["8.8.8.8".to_string()],
+                gateways: vec!["192.168.1.1".to_string()],
+            }
+        }
 
+        /// Returns `(should_show_rollback_modal, default_rollback_enabled)` after the form of
+        /// `eth0` changes from `original_data` to `changed_data`.
+        fn flags_after_update(
+            original_data: NetworkFormData,
+            changed_data: &NetworkFormData,
+            is_current_adapter: bool,
+        ) -> (bool, bool) {
             let mut model = Model {
-                network_status: Some(network_status),
-                current_connection_adapter: Some("eth0".to_string()),
+                current_connection_adapter: is_current_adapter.then(|| "eth0".to_string()),
                 network_form_state: NetworkFormState::Editing {
                     adapter_name: "eth0".to_string(),
                     form_data: original_data.clone(),
-                    original_data: original_data.clone(),
+                    original_data,
                     errors: HashMap::new(),
                 },
                 ..Default::default()
             };
 
-            let mut changed_data = original_data;
-            changed_data.ip_address = "192.168.1.101".to_string();
-
             let _ = handle_network_form_update(
-                &serde_json::to_string(&changed_data).unwrap(),
+                &serde_json::to_string(changed_data).unwrap(),
                 &mut model,
             );
 
-            assert!(model.should_show_rollback_modal);
-            assert!(model.default_rollback_enabled);
+            (
+                model.should_show_rollback_modal,
+                model.default_rollback_enabled,
+            )
+        }
+
+        #[test]
+        fn shows_modal_when_ip_changed_on_current_adapter() {
+            let mut changed = static_form_data();
+            changed.ip_address = "192.168.1.101".to_string();
+
+            assert_eq!(
+                flags_after_update(static_form_data(), &changed, true),
+                (true, true)
+            );
+        }
+
+        #[test]
+        fn shows_modal_without_default_rollback_when_switching_to_dhcp() {
+            let mut changed = static_form_data();
+            changed.dhcp = true;
+
+            assert_eq!(
+                flags_after_update(static_form_data(), &changed, true),
+                (true, false)
+            );
+        }
+
+        #[test]
+        fn no_modal_when_only_gateway_dns_or_netmask_changed() {
+            let mut changed = static_form_data();
+            changed.gateways = vec!["192.168.1.254".to_string()];
+            changed.dns = vec!["1.1.1.1".to_string()];
+            changed.subnet_mask = "255.255.0.0".to_string();
+
+            assert!(!flags_after_update(static_form_data(), &changed, true).0);
+        }
+
+        #[test]
+        fn no_modal_when_switching_from_dhcp_to_static_with_same_ip() {
+            let mut original = static_form_data();
+            original.dhcp = true;
+
+            assert!(!flags_after_update(original, &static_form_data(), true).0);
+        }
+
+        #[test]
+        fn no_modal_when_dhcp_stays_with_typed_ip_left_in_field() {
+            let mut original = static_form_data();
+            original.dhcp = true;
+            let mut changed = original.clone();
+            changed.ip_address = "192.168.1.150".to_string();
+
+            assert!(!flags_after_update(original, &changed, true).0);
+        }
+
+        #[test]
+        fn no_modal_when_ip_changed_on_other_adapter() {
+            let mut changed = static_form_data();
+            changed.ip_address = "192.168.1.101".to_string();
+
+            assert_eq!(
+                flags_after_update(static_form_data(), &changed, false),
+                (false, false)
+            );
         }
     }
 }
