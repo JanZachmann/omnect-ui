@@ -553,6 +553,28 @@ test.describe('WiFi Management', () => {
     await expect(page.locator('[data-cy=wifi-status-error]')).toContainText('wifi-commissioning-service not available', { timeout: 10000 });
     await expect(page.getByText('Not connected')).not.toBeVisible();
   });
+
+  test('failed status request keeps the last known connection', async ({ page }) => {
+    await setupMocks(page);
+    await page.unroute('**/wifi/status');
+    await mockWifiStatus(page, 'connected', 'HomeNetwork', '192.168.1.100');
+    await mockWifiDisconnect(page);
+    await loginAndNavigateWith(page);
+
+    await page.getByRole('tab', { name: /wlan0/i }).click();
+    await expect(page.locator('[data-cy=wifi-disconnect-button]')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('[data-cy=wifi-status-error]')).not.toBeVisible();
+
+    // the status read after the disconnect fails
+    await page.unroute('**/wifi/status');
+    await page.route('**/wifi/status', async (route) => {
+      await route.fulfill({ status: 503, contentType: 'text/plain', body: 'wifi-commissioning-service not available' });
+    });
+    await page.locator('[data-cy=wifi-disconnect-button]').click();
+
+    await expect(page.locator('[data-cy=wifi-status-error]')).toContainText('wifi-commissioning-service not available', { timeout: 10000 });
+    await expect(page.locator('[data-cy=wifi-disconnect-button]')).toBeVisible();
+  });
 });
 
 test.describe('WiFi and Network Config Interaction', () => {
