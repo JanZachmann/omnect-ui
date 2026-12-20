@@ -57,6 +57,11 @@ impl MarkerFile {
         self.clear_in(&marker_dir())
     }
 
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> PathBuf {
+        marker_dir().join(self.name)
+    }
+
     fn exists_in(&self, dir: &Path, boot_id: &str) -> bool {
         match fs::read_to_string(dir.join(self.name)) {
             Ok(content) => content.trim() == boot_id,
