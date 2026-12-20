@@ -235,7 +235,7 @@ omnect UI protects device settings with authentication.
 
 - Enter the password on the login page — no username is required
 - On first use no password exists: the UI needs a valid omnect-portal login (it redirects to the portal login if there is none), then shows a **Set Password** page
-- When the portal session has expired or its token is rejected, the UI starts the portal login again
+- When the stored portal token has expired or is rejected, the UI starts the portal login again. If the token from a new portal login is rejected (missing role, tenant or fleet), the UI shows "You are not authorized."
 - Passwords are hashed and stored on the device; the session is managed via JWT
 
 ---
