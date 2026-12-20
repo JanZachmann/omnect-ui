@@ -53,6 +53,10 @@ const openForgetDialog = (ssid: string) => {
     <div class="text-headline-small text-secondary font-weight-bold border-b pb-2 mb-4">WiFi Connection</div>
 
     <div class="mb-6">
+      <v-alert v-if="wifi.statusError" type="error" variant="tonal" density="compact" class="mb-2" data-cy="wifi-status-error">
+        {{ wifi.statusError }}
+      </v-alert>
+
       <div v-if="wifi.status.state.type === 'connected'" class="d-flex align-center gap-4">
         <span class="text-body-large">{{ wifi.status.ssid }}</span>
         <v-btn
@@ -73,7 +77,7 @@ const openForgetDialog = (ssid: string) => {
         {{ wifi.status.state.message }}
       </v-alert>
 
-      <div v-else class="text-body-medium text-medium-emphasis">
+      <div v-else-if="!wifi.statusError" class="text-body-medium text-medium-emphasis">
         Not connected
       </div>
     </div>
