@@ -126,6 +126,8 @@ enum Audience {
 
 #[derive(Deserialize)]
 struct AccessTokenClaims {
+    /// Keycloak sets `Bearer` in an access token and `ID` in an ID token.
+    typ: Option<String>,
     azp: Option<String>,
     aud: Option<Audience>,
     #[serde(flatten)]
@@ -157,6 +159,10 @@ fn decode_claims(token: &str, pub_key: &DecodingKey, realm_url: &str) -> Result<
     validation.validate_aud = false;
 
     let token = decode::<AccessTokenClaims>(token, pub_key, &validation)?.claims;
+    anyhow::ensure!(
+        token.typ.as_deref() == Some("Bearer"),
+        "token is not a Bearer access token"
+    );
     anyhow::ensure!(token.is_for(CLIENT_ID), "token not issued for {CLIENT_ID}");
     Ok(token.claims)
 }
@@ -245,7 +251,7 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
 
     /// Claims Keycloak sets in an access token of the UI client.
     fn keycloak_claims(issuer: &str) -> serde_json::Value {
-        serde_json::json!({ "iss": issuer, "azp": CLIENT_ID, "aud": "account" })
+        serde_json::json!({ "iss": issuer, "typ": "Bearer", "azp": CLIENT_ID, "aud": "account" })
     }
 
     fn sign_test_token(claims: &TokenClaims, standard: &serde_json::Value) -> String {
@@ -305,7 +311,10 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
 
     #[test]
     fn token_without_issuer_fails() {
-        let result = decode_test_token(&serde_json::json!({ "azp": CLIENT_ID }), TEST_REALM_URL);
+        let result = decode_test_token(
+            &serde_json::json!({ "typ": "Bearer", "azp": CLIENT_ID }),
+            TEST_REALM_URL,
+        );
         assert!(result.is_err(), "token without iss should be rejected");
     }
 
@@ -321,7 +330,7 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
     #[test]
     fn token_of_another_client_fails() {
         let result = decode_test_token(
-            &serde_json::json!({ "iss": TEST_REALM_URL, "azp": "other", "aud": ["account"] }),
+            &serde_json::json!({ "iss": TEST_REALM_URL, "typ": "Bearer", "azp": "other", "aud": ["account"] }),
             TEST_REALM_URL,
         );
         assert!(
@@ -333,7 +342,7 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
     #[test]
     fn token_of_another_client_with_ui_audience_fails() {
         let result = decode_test_token(
-            &serde_json::json!({ "iss": TEST_REALM_URL, "azp": "other", "aud": [CLIENT_ID] }),
+            &serde_json::json!({ "iss": TEST_REALM_URL, "typ": "Bearer", "azp": "other", "aud": [CLIENT_ID] }),
             TEST_REALM_URL,
         );
         assert!(
@@ -345,7 +354,7 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
     #[test]
     fn token_without_client_fails() {
         let result = decode_test_token(
-            &serde_json::json!({ "iss": TEST_REALM_URL }),
+            &serde_json::json!({ "iss": TEST_REALM_URL, "typ": "Bearer" }),
             TEST_REALM_URL,
         );
         assert!(
@@ -357,7 +366,7 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
     #[test]
     fn token_with_client_in_audience_succeeds() {
         let result = decode_test_token(
-            &serde_json::json!({ "iss": TEST_REALM_URL, "aud": ["account", CLIENT_ID] }),
+            &serde_json::json!({ "iss": TEST_REALM_URL, "typ": "Bearer", "aud": ["account", CLIENT_ID] }),
             TEST_REALM_URL,
         );
         assert!(result.is_ok(), "unexpected error: {result:?}");
@@ -366,10 +375,26 @@ Y0282ogmR+NZiE25/g1ZBLkIDBuXU52hE2yKsO1VHf7ixbkxozNCt45XfzfNes9rH9swg4+sZWJ\
     #[test]
     fn token_with_client_as_single_audience_succeeds() {
         let result = decode_test_token(
-            &serde_json::json!({ "iss": TEST_REALM_URL, "aud": CLIENT_ID }),
+            &serde_json::json!({ "iss": TEST_REALM_URL, "typ": "Bearer", "aud": CLIENT_ID }),
             TEST_REALM_URL,
         );
         assert!(result.is_ok(), "unexpected error: {result:?}");
+    }
+
+    #[test]
+    fn id_token_fails() {
+        let mut claims = keycloak_claims(TEST_REALM_URL);
+        claims["typ"] = "ID".into();
+        let result = decode_test_token(&claims, TEST_REALM_URL);
+        assert!(result.is_err(), "ID token should be rejected");
+    }
+
+    #[test]
+    fn token_without_type_fails() {
+        let mut claims = keycloak_claims(TEST_REALM_URL);
+        claims.as_object_mut().unwrap().remove("typ");
+        let result = decode_test_token(&claims, TEST_REALM_URL);
+        assert!(result.is_err(), "token without typ should be rejected");
     }
 
     #[test]

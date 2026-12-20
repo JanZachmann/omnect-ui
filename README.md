@@ -50,7 +50,7 @@ All external communication uses encrypted transports. Internal service communica
 The first password can only be set after a login to omnect-portal (Keycloak-based OIDC). After that, the local password is used.
 
 1. On first access no password exists. The UI gets a token from Keycloak (RS256-signed JWT): by a portal login, or a token stored in the browser from an earlier login.
-2. The token is submitted to `POST /token/validate`. The backend fetches Keycloak's realm public key and verifies the RS256 signature. It also checks that the issuer (`iss`) is the configured realm URL and that the token was issued for the `omnect-ui` client (`azp`, or `aud` when the token has no `azp`). An invalid token gets 401. If the backend cannot get the key from Keycloak within 10 s, it answers 503 and the UI shows the reason.
+2. The token is submitted to `POST /token/validate`. The backend fetches Keycloak's realm public key and verifies the RS256 signature. It also checks that the issuer (`iss`) is the configured realm URL, that the token is an access token (`typ` is `Bearer`) and that it was issued for the `omnect-ui` client (`azp`, or `aud` when the token has no `azp`). An invalid token gets 401. If the backend cannot get the key from Keycloak within 10 s, it answers 503 and the UI shows the reason.
 3. If valid, the backend records a `portal_validated` flag in the session. Only then does `POST /set-password` accept the password, and the UI shows the **Set Password** page.
 4. The user sets a password (no username). The password is hashed with **Argon2id** and stored atomically at `/data/config/password`.
 5. On later logins the password is validated against the stored hash and a session cookie is issued.
