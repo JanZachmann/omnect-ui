@@ -76,3 +76,24 @@ export async function setupAndLogin(page: Page, options: SetupOptions = {}) {
   // Wait for dashboard
   await expect(page.getByText('Common Info')).toBeVisible();
 }
+
+const FILL_PASSWORD_FIELDS_TIMEOUT_MS = 5000;
+
+/**
+ * Fill the password fields of a form in order, and fill them again until each field
+ * holds its value.
+ *
+ * Vuetify's `autofocus` moves the focus to the first field after a timer. When the timer
+ * fires during the fill of a later field, that text lands in the first field.
+ */
+export async function fillPasswordFields(page: Page, values: string[]): Promise<void> {
+  const fields = page.locator('input[type="password"]');
+  await expect(async () => {
+    for (const [i, value] of values.entries()) {
+      await fields.nth(i).fill(value);
+    }
+    for (const [i, value] of values.entries()) {
+      expect(await fields.nth(i).inputValue()).toBe(value);
+    }
+  }).toPass({ timeout: FILL_PASSWORD_FIELDS_TIMEOUT_MS });
+}
