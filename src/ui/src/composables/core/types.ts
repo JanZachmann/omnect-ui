@@ -216,6 +216,7 @@ export type WifiStateType =
 		interfaceName: string
 		version: string | null
 		status: WifiConnectionStatusType
+		statusError: string | null
 		scanState: WifiScanStateType
 		scanResults: WifiNetworkType[]
 		savedNetworks: WifiSavedNetworkType[]
@@ -533,6 +534,7 @@ export function convertWifiState(state: WifiState): WifiStateType {
 				ssid: s.status.ssid || null,
 				ipAddress: s.status.ipAddress || null,
 			},
+			statusError: s.status_error ?? null,
 			scanState: convertWifiScanState(s.scan_state),
 			scanResults: s.scan_results.map((n: any) => ({
 				ssid: n.ssid,

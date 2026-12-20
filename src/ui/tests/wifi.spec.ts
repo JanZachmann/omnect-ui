@@ -540,6 +540,19 @@ test.describe('WiFi Management', () => {
     await expect(page.locator('[data-cy=wifi-saved-networks-error]')).toHaveText(WCS_TIMEOUT_ERROR, { timeout: 10000 });
     await expect(page.getByText('No saved networks.')).not.toBeVisible();
   });
+
+  test('failed status request shows the error', async ({ page }) => {
+    await setupMocks(page);
+    await page.unroute('**/wifi/status');
+    await page.route('**/wifi/status', async (route) => {
+      await route.fulfill({ status: 503, contentType: 'text/plain', body: 'wifi-commissioning-service not available' });
+    });
+    await loginAndNavigateWith(page);
+
+    await page.getByRole('tab', { name: /wlan0/i }).click();
+    await expect(page.locator('[data-cy=wifi-status-error]')).toContainText('wifi-commissioning-service not available', { timeout: 10000 });
+    await expect(page.getByText('Not connected')).not.toBeVisible();
+  });
 });
 
 test.describe('WiFi and Network Config Interaction', () => {

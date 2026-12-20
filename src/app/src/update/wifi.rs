@@ -74,6 +74,7 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                     interface_name,
                     version: Some(version),
                     status: WifiConnectionStatus::default(),
+                    status_error: None,
                     scan_state: WifiScanState::Idle,
                     scan_results: Vec::new(),
                     saved_networks: Vec::new(),
@@ -355,6 +356,9 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
 
         WifiEvent::StatusResponse(result) => match result {
             Ok(response) => {
+                if let WifiState::Ready { status_error, .. } = &mut model.wifi_state {
+                    *status_error = None;
+                }
                 with_ready_state!(
                     model,
                     |_iface,
@@ -396,9 +400,15 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                     }
                 )
             }
+            // The connection state stays as it is, so a connect poll goes on until its timeout.
             Err(e) => {
                 log::error!("WiFi status poll failed: {e}");
-                render()
+                if let WifiState::Ready { status_error, .. } = &mut model.wifi_state {
+                    *status_error = Some(e);
+                    render()
+                } else {
+                    Command::done()
+                }
             }
         },
 
@@ -543,6 +553,7 @@ mod tests {
                 interface_name: "wlan0".to_string(),
                 version: Some("0.1.0".to_string()),
                 status: WifiConnectionStatus::default(),
+                status_error: None,
                 scan_state: WifiScanState::Idle,
                 scan_results: Vec::new(),
                 saved_networks: Vec::new(),
@@ -1090,6 +1101,76 @@ mod tests {
                     WifiConnectionState::Failed(msg) if msg.contains("failed")
                 ));
             }
+        }
+    }
+
+    mod status {
+        use super::*;
+
+        fn status_response(state: &str) -> WifiStatusResponse {
+            WifiStatusResponse {
+                status: "ok".to_string(),
+                state: state.to_string(),
+                ssid: None,
+                ip_address: None,
+                interface_name: None,
+            }
+        }
+
+        fn status_error(model: &Model) -> Option<&str> {
+            let WifiState::Ready { status_error, .. } = &model.wifi_state else {
+                panic!("expected Ready state");
+            };
+            status_error.as_deref()
+        }
+
+        #[test]
+        fn failed_status_request_sets_error_and_good_one_clears_it() {
+            let mut model = model_with_ready_state();
+            let _ = handle(
+                WifiEvent::StatusResponse(Err("WiFi status failed: 503".to_string())),
+                &mut model,
+            );
+            assert_eq!(status_error(&model), Some("WiFi status failed: 503"));
+            assert_eq!(model.error_message, None);
+
+            let _ = handle(
+                WifiEvent::StatusResponse(Ok(status_response("idle"))),
+                &mut model,
+            );
+            assert_eq!(status_error(&model), None);
+        }
+
+        #[test]
+        fn failed_poll_while_connecting_keeps_connecting() {
+            let mut model = model_with_ready_state();
+            if let WifiState::Ready { status, .. } = &mut model.wifi_state {
+                status.state = WifiConnectionState::Connecting;
+            }
+            let _ = handle(
+                WifiEvent::StatusResponse(Err("WiFi connect status failed: 503".to_string())),
+                &mut model,
+            );
+            let WifiState::Ready { status, .. } = &model.wifi_state else {
+                panic!("expected Ready state");
+            };
+            assert_eq!(status.state, WifiConnectionState::Connecting);
+            assert_eq!(
+                status_error(&model),
+                Some("WiFi connect status failed: 503")
+            );
+
+            // polling goes on after the failed poll
+            let mut cmd = handle(WifiEvent::ConnectPollTick, &mut model);
+            cmd.expect_http_with(|op| {
+                assert_eq!(op.url, "https://relative/wifi/status");
+            });
+
+            let _ = handle(
+                WifiEvent::StatusResponse(Ok(status_response("connecting"))),
+                &mut model,
+            );
+            assert_eq!(status_error(&model), None);
         }
     }
 

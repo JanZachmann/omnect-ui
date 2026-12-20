@@ -77,6 +77,8 @@ pub enum WifiState {
         interface_name: String,
         version: Option<String>,
         status: WifiConnectionStatus,
+        /// Set while the last status request failed; `status` may then be stale.
+        status_error: Option<String>,
         scan_state: WifiScanState,
         scan_results: Vec<WifiNetwork>,
         saved_networks: Vec<WifiSavedNetwork>,
