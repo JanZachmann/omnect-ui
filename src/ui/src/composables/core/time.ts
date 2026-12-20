@@ -40,6 +40,7 @@ import {
 	Instant,
 } from '../../../../shared_types/generated/typescript/types/shared_types'
 import { BincodeSerializer } from '../../../../shared_types/generated/typescript/bincode/mod'
+import { reportInternalError } from './errors'
 
 // Effects processor callback - set by effects.ts to avoid circular dependency
 let processEffectsCallback: ((effectsBytes: Uint8Array) => Promise<void>) | null = null
@@ -81,9 +82,11 @@ export async function executeTimeRequest(requestId: number, request: TimeRequest
 		const rawDelayMs = Number(duration.nanos / 1_000_000n)
 		const cap = rawDelayMs > TIMEOUT_THRESHOLD_MS ? TIMEOUT_CAP_MS : POLL_CAP_MS
 		const delayMs = cap !== null ? Math.min(rawDelayMs, cap) : rawDelayMs
-		const handle = setTimeout(async () => {
+		const handle = setTimeout(() => {
 			pendingTimers.delete(id.value)
-			await resolveTimer(requestId, new TimeResponseVariantdurationElapsed(id))
+			resolveTimer(requestId, new TimeResponseVariantdurationElapsed(id)).catch((error) =>
+				reportInternalError('Failed to resolve timer', error)
+			)
 		}, delayMs)
 		pendingTimers.set(id.value, handle)
 	} else if (request instanceof TimeRequestVariantnotifyAt) {
@@ -91,9 +94,11 @@ export async function executeTimeRequest(requestId: number, request: TimeRequest
 		// instant.seconds + instant.nanos in milliseconds from Unix epoch
 		const targetMs = Number(instant.seconds) * 1000 + Math.round(instant.nanos / 1_000_000)
 		const delayMs = Math.max(0, targetMs - Date.now())
-		const handle = setTimeout(async () => {
+		const handle = setTimeout(() => {
 			pendingTimers.delete(id.value)
-			await resolveTimer(requestId, new TimeResponseVariantinstantArrived(id))
+			resolveTimer(requestId, new TimeResponseVariantinstantArrived(id)).catch((error) =>
+				reportInternalError('Failed to resolve timer', error)
+			)
 		}, delayMs)
 		pendingTimers.set(id.value, handle)
 	} else if (request instanceof TimeRequestVariantclear) {

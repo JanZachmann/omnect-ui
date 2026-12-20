@@ -41,6 +41,9 @@ export async function executeHttpRequest(
 		return
 	}
 
+	// The request is resolved once, outside the try, so a failure in the Core is not
+	// answered with a second response to the same request
+	let result: HttpResultVariantOk | HttpResultVariantErr
 	try {
 		const headers = new Headers()
 		for (const header of httpRequest.headers) {
@@ -83,32 +86,18 @@ export async function executeHttpRequest(
 		const bodyBytes = new Uint8Array(bodyBuffer)
 		console.log(`[HTTP Effect ${requestId}] Response body: ${bodyBytes.length} bytes`)
 
-		// Create HttpResponse
-		const httpResponse = new CoreHttpResponse(response.status, responseHeaders, bodyBytes)
-
-		// Create success result
-		const result = new HttpResultVariantOk(httpResponse)
-
-		const serializer = new BincodeSerializer()
-		result.serialize(serializer)
-		const resultBytes = serializer.getBytes()
-		const newEffectsBytes = wasmModule.value.handle_response(requestId, resultBytes) as Uint8Array
-		if (newEffectsBytes.length > 0 && processEffectsCallback) {
-			await processEffectsCallback(newEffectsBytes)
-		}
+		result = new HttpResultVariantOk(new CoreHttpResponse(response.status, responseHeaders, bodyBytes))
 	} catch (error) {
-		// Create error result
 		const errorMessage = error instanceof Error ? error.message : String(error)
 		console.error(`[HTTP Effect ${requestId}] Error:`, errorMessage)
-		const httpError = new HttpErrorVariantIo(errorMessage)
-		const result = new HttpResultVariantErr(httpError)
+		result = new HttpResultVariantErr(new HttpErrorVariantIo(errorMessage))
+	}
 
-		const serializer = new BincodeSerializer()
-		result.serialize(serializer)
-		const resultBytes = serializer.getBytes()
-		const newEffectsBytes = wasmModule.value.handle_response(requestId, resultBytes) as Uint8Array
-		if (newEffectsBytes.length > 0 && processEffectsCallback) {
-			await processEffectsCallback(newEffectsBytes)
-		}
+	const serializer = new BincodeSerializer()
+	result.serialize(serializer)
+	const resultBytes = serializer.getBytes()
+	const newEffectsBytes = wasmModule.value.handle_response(requestId, resultBytes) as Uint8Array
+	if (newEffectsBytes.length > 0 && processEffectsCallback) {
+		await processEffectsCallback(newEffectsBytes)
 	}
 }

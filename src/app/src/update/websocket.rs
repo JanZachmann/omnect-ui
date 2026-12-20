@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crux_core::Command;
 
 use crate::{
-    Effect, WebSocketCmd,
+    Effect, WebSocketCmd, WebSocketOutput,
     events::{Event, WebSocketEvent},
     model::Model,
     parse_ods_update,
@@ -22,9 +22,12 @@ pub fn handle(event: WebSocketEvent, model: &mut Model) -> Command<Effect, Event
     match event {
         WebSocketEvent::SubscribeToChannels => {
             // Issue WebSocket effect (shell sends WebSocket data as events directly)
-            WebSocketCmd::subscribe_all()
-                .build()
-                .then_send(|_| Event::WebSocket(WebSocketEvent::Connected))
+            WebSocketCmd::subscribe_all().build().then_send(|output| {
+                Event::WebSocket(match output {
+                    WebSocketOutput::Error { message } => WebSocketEvent::SubscribeFailed(message),
+                    _ => WebSocketEvent::Connected,
+                })
+            })
         }
 
         WebSocketEvent::UnsubscribeFromChannels => {
@@ -72,6 +75,11 @@ pub fn handle(event: WebSocketEvent, model: &mut Model) -> Command<Effect, Event
 
         WebSocketEvent::Connected => update_field!(model.is_connected, true),
         WebSocketEvent::Disconnected => update_field!(model.is_connected, false),
+        WebSocketEvent::SubscribeFailed(message) => {
+            model.is_connected = false;
+            model.set_background_error(format!("Failed to subscribe to device updates: {message}"));
+            crux_core::render::render()
+        }
     }
 }
 
@@ -125,6 +133,58 @@ mod tests {
             cmd.expect_only_web_socket_with(|op| {
                 assert!(matches!(op, WebSocketOperation::SubscribeAll));
             });
+        }
+
+        fn subscribe_result(output: WebSocketOutput) -> WebSocketEvent {
+            let mut model = Model::default();
+            let mut cmd = handle(WebSocketEvent::SubscribeToChannels, &mut model);
+            cmd.expect_one_effect()
+                .expect_web_socket()
+                .resolve(output)
+                .expect("resolve subscribe");
+            let Some(Event::WebSocket(event)) = cmd.events().next() else {
+                panic!("expected WebSocket event");
+            };
+            event
+        }
+
+        #[test]
+        fn subscribe_success_sends_connected() {
+            assert_eq!(
+                subscribe_result(WebSocketOutput::Connected),
+                WebSocketEvent::Connected
+            );
+        }
+
+        #[test]
+        fn subscribe_error_sends_subscribe_failed() {
+            assert_eq!(
+                subscribe_result(WebSocketOutput::Error {
+                    message: "boom".into()
+                }),
+                WebSocketEvent::SubscribeFailed("boom".into())
+            );
+        }
+
+        #[test]
+        fn subscribe_failed_reports_background_error() {
+            let mut model = Model {
+                is_connected: true,
+                is_loading: true,
+                error_message: Some("user error".into()),
+                ..Default::default()
+            };
+
+            let mut cmd = handle(WebSocketEvent::SubscribeFailed("boom".into()), &mut model);
+
+            cmd.expect_one_effect().expect_render();
+            assert!(!model.is_connected);
+            assert!(model.is_loading);
+            assert_eq!(model.error_message, Some("user error".into()));
+            assert_eq!(
+                model.background_error_message.as_deref(),
+                Some("Failed to subscribe to device updates: boom")
+            );
         }
 
         #[test]
