@@ -49,7 +49,7 @@ All external communication uses encrypted transports. Internal service communica
 
 The first password can only be set after a login to omnect-portal (Keycloak-based OIDC). After that, the local password is used.
 
-1. On first access no password exists. The UI redirects to Keycloak and obtains a token (RS256-signed JWT).
+1. On first access no password exists. The UI gets a token from Keycloak (RS256-signed JWT): by a portal login, or a token stored in the browser from an earlier login.
 2. The token is submitted to `POST /token/validate`. The backend fetches Keycloak's realm public key and verifies the RS256 signature. It also checks that the issuer (`iss`) is the configured realm URL and that the token was issued for the `omnect-ui` client (`azp`, or `aud` when the token has no `azp`). An invalid token gets 401. If the backend cannot get the key from Keycloak within 10 s, it answers 503 and the UI shows the reason.
 3. If valid, the backend records a `portal_validated` flag in the session. Only then does `POST /set-password` accept the password, and the UI shows the **Set Password** page.
 4. The user sets a password (no username). The password is hashed with **Argon2id** and stored atomically at `/data/config/password`.
@@ -234,7 +234,7 @@ The device overview page provides two administrative operations, each guarded by
 omnect UI protects device settings with authentication.
 
 - Enter the password on the login page — no username is required
-- On first use no password exists: the UI redirects to the omnect-portal login, then shows a **Set Password** page
+- On first use no password exists: the UI needs a valid omnect-portal login (it redirects to the portal login if there is none), then shows a **Set Password** page
 - When the portal session has expired or its token is rejected, the UI starts the portal login again
 - Passwords are hashed and stored on the device; the session is managed via JWT
 
