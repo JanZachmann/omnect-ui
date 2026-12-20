@@ -303,20 +303,23 @@ where
 
     pub async fn ack_rollback() -> impl Responder {
         debug!("ack_rollback() called");
-        marker::NETWORK_ROLLBACK_OCCURRED.clear();
-        HttpResponse::Ok().finish()
+        handle_service_result(marker::NETWORK_ROLLBACK_OCCURRED.clear(), "ack_rollback")
     }
 
     pub async fn ack_factory_reset_result() -> impl Responder {
         debug!("ack_factory_reset_result() called");
-        marker::FACTORY_RESET_RESULT_ACKED.set_or_log();
-        HttpResponse::Ok().finish()
+        handle_service_result(
+            marker::FACTORY_RESET_RESULT_ACKED.set(),
+            "ack_factory_reset_result",
+        )
     }
 
     pub async fn ack_update_validation() -> impl Responder {
         debug!("ack_update_validation() called");
-        marker::UPDATE_VALIDATION_ACKED.set_or_log();
-        HttpResponse::Ok().finish()
+        handle_service_result(
+            marker::UPDATE_VALIDATION_ACKED.set(),
+            "ack_update_validation",
+        )
     }
 
     fn session_token(session: Session, token_manager: web::Data<TokenManager>) -> HttpResponse {
@@ -426,4 +429,76 @@ pub async fn wifi_forget_network(
         client.forget_network(body.into_inner()).await.map(|_| ()),
         "wifi_forget_network",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        keycloak_client::MockSingleSignOnProvider,
+        omnect_device_service_client::MockDeviceServiceClient,
+        services::{marker::MarkerFile, network::tests::ROLLBACK_FILE_LOCK},
+    };
+    use actix_web::{body::to_bytes, http::StatusCode, test::TestRequest};
+    use std::future::Future;
+
+    type TestApi = Api<MockDeviceServiceClient, MockSingleSignOnProvider>;
+
+    // A directory at the marker path makes both setting and clearing the marker fail
+    async fn assert_ack_fails<F, R>(marker: &MarkerFile, ack: impl FnOnce() -> F, expected: &str)
+    where
+        F: Future<Output = R>,
+        R: Responder,
+    {
+        let path = marker.path();
+        // Remove what an earlier, stopped run may have left
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&path);
+        std::fs::create_dir(&path).expect("failed to create dir at marker path");
+
+        let response = ack()
+            .await
+            .respond_to(&TestRequest::default().to_http_request())
+            .map_into_boxed_body();
+        std::fs::remove_dir(&path).expect("failed to remove dir at marker path");
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = to_bytes(response.into_body())
+            .await
+            .expect("failed to read body");
+        let body = String::from_utf8(body.to_vec()).expect("body is not UTF-8");
+        assert!(body.starts_with(expected), "{body}");
+    }
+
+    #[tokio::test]
+    async fn ack_rollback_fails_when_marker_cannot_be_cleared() {
+        let _lock = ROLLBACK_FILE_LOCK.lock().await;
+
+        assert_ack_fails(
+            &marker::NETWORK_ROLLBACK_OCCURRED,
+            TestApi::ack_rollback,
+            "failed to clear network rollback occurred marker: ",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn ack_factory_reset_result_fails_when_marker_cannot_be_set() {
+        assert_ack_fails(
+            &marker::FACTORY_RESET_RESULT_ACKED,
+            TestApi::ack_factory_reset_result,
+            "failed to set factory reset result acked marker: ",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn ack_update_validation_fails_when_marker_cannot_be_set() {
+        assert_ack_fails(
+            &marker::UPDATE_VALIDATION_ACKED,
+            TestApi::ack_update_validation,
+            "failed to set update validation acked marker: ",
+        )
+        .await;
+    }
 }

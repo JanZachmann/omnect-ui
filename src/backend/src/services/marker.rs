@@ -4,6 +4,7 @@
 //! The container's `/tmp/` survives a device reboot, so each marker stores the
 //! boot id and a marker from an earlier boot counts as not set.
 
+use anyhow::{Result, anyhow};
 use log::{error, info};
 use std::{
     fs, io,
@@ -38,21 +39,27 @@ impl MarkerFile {
     }
 
     /// Set the marker file for the current boot.
-    pub fn set(&self) -> io::Result<()> {
-        let boot_id = read_boot_id(Path::new(BOOT_ID_PATH))?;
+    pub fn set(&self) -> Result<()> {
+        let boot_id = read_boot_id(Path::new(BOOT_ID_PATH))
+            .map_err(|e| anyhow!("failed to set {} marker: {e}", self.label))?;
         self.set_in(&marker_dir(), &boot_id)
     }
 
     /// Set the marker file, logging errors instead of propagating them.
     pub fn set_or_log(&self) {
         if let Err(e) = self.set() {
-            error!("Failed to set {} marker: {e}", self.label);
+            error!("{e}");
         }
     }
 
-    /// Clear the marker file. `NotFound` is silently ignored.
-    pub fn clear(&self) {
-        self.clear_in(&marker_dir());
+    /// Clear the marker file. A missing marker counts as cleared.
+    pub fn clear(&self) -> Result<()> {
+        self.clear_in(&marker_dir())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> PathBuf {
+        marker_dir().join(self.name)
     }
 
     fn exists_in(&self, dir: &Path, boot_id: &str) -> bool {
@@ -66,18 +73,20 @@ impl MarkerFile {
         }
     }
 
-    fn set_in(&self, dir: &Path, boot_id: &str) -> io::Result<()> {
+    // The error text is the HTTP response body, so it carries the io error itself
+    fn set_in(&self, dir: &Path, boot_id: &str) -> Result<()> {
         let path = dir.join(self.name);
         info!("Setting {} marker at: {}", self.label, path.display());
-        fs::write(path, boot_id)
+        fs::write(path, boot_id).map_err(|e| anyhow!("failed to set {} marker: {e}", self.label))
     }
 
-    fn clear_in(&self, dir: &Path) {
+    fn clear_in(&self, dir: &Path) -> Result<()> {
         match fs::remove_file(dir.join(self.name)) {
             Ok(()) => info!("Cleared {} marker", self.label),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => error!("Failed to clear {} marker: {e}", self.label),
+            Err(e) => return Err(anyhow!("failed to clear {} marker: {e}", self.label)),
         }
+        Ok(())
     }
 }
 
@@ -165,9 +174,38 @@ mod tests {
             .set_in(dir.path(), "boot-1")
             .expect("failed to set marker");
 
-        MARKER.clear_in(dir.path());
+        MARKER.clear_in(dir.path()).expect("failed to clear marker");
 
         assert!(!MARKER.exists_in(dir.path(), "boot-1"));
+    }
+
+    #[test]
+    fn clearing_missing_marker_is_ok() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+
+        assert!(MARKER.clear_in(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn clear_error_is_returned() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let file = dir.path().join("file");
+        fs::write(&file, "").expect("failed to write file");
+
+        let err = MARKER.clear_in(&file).expect_err("clear must fail");
+
+        assert!(err.to_string().starts_with("failed to clear test marker: "));
+    }
+
+    #[test]
+    fn set_error_is_returned() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let file = dir.path().join("file");
+        fs::write(&file, "").expect("failed to write file");
+
+        let err = MARKER.set_in(&file, "boot-1").expect_err("set must fail");
+
+        assert!(err.to_string().starts_with("failed to set test marker: "));
     }
 
     #[test]

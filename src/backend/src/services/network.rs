@@ -728,11 +728,12 @@ impl NetworkConfigService {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    // The tests share one rollback file
-    static ROLLBACK_FILE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    // The tests share one rollback file and the rollback marker
+    pub(crate) static ROLLBACK_FILE_LOCK: tokio::sync::Mutex<()> =
+        tokio::sync::Mutex::const_new(());
 
     fn create_valid_dhcp_config() -> NetworkConfigRequest {
         NetworkConfigRequest {
@@ -1034,7 +1035,9 @@ mod tests {
             });
 
             let result = NetworkConfigService::process_pending_rollback(client).await;
-            marker::NETWORK_ROLLBACK_OCCURRED.clear();
+            marker::NETWORK_ROLLBACK_OCCURRED
+                .clear()
+                .expect("failed to clear marker");
 
             assert!(result.is_ok(), "{result:?}");
             assert!(kept.load(std::sync::atomic::Ordering::SeqCst));
@@ -1066,7 +1069,9 @@ mod tests {
 
             let result = NetworkConfigService::process_pending_rollback(client).await;
             let occurred = marker::NETWORK_ROLLBACK_OCCURRED.exists();
-            marker::NETWORK_ROLLBACK_OCCURRED.clear();
+            marker::NETWORK_ROLLBACK_OCCURRED
+                .clear()
+                .expect("failed to clear marker");
 
             assert!(result.is_ok(), "{result:?}");
             assert!(occurred);
