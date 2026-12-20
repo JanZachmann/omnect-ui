@@ -231,8 +231,6 @@ fn advance_network_change_state(
                 new_ip: new_ip.clone(),
                 ui_port: port,
             };
-            model.success_message = None;
-            model.error_message = None;
             model.overlay_spinner = OverlaySpinnerState::new("Network settings applied")
                 .with_text(format!("Redirecting to new IP: {new_ip}:{port}"));
         }
@@ -243,8 +241,6 @@ fn advance_network_change_state(
             model.network_change_state = NetworkChangeState::Idle;
             model.overlay_spinner.clear();
             model.invalidate_session();
-            model.success_message = None;
-            model.error_message = None;
         }
         _ => {}
     }
@@ -928,6 +924,54 @@ mod tests {
                     model.network_change_state,
                     NetworkChangeState::WaitingForNewIp { .. }
                 ));
+            }
+
+            #[test]
+            fn new_ip_reachable_keeps_user_messages() {
+                let mut model = Model {
+                    network_change_state: NetworkChangeState::WaitingForNewIp {
+                        new_ip: "192.168.1.101".to_string(),
+                        old_ip: "192.168.1.100".to_string(),
+                        attempt: 5,
+                        rollback_timeout_seconds: 60,
+                        ui_port: 443,
+                        switching_to_dhcp: false,
+                    },
+                    error_message: Some("user action failed".to_string()),
+                    success_message: Some("user action done".to_string()),
+                    ..Default::default()
+                };
+
+                let _ =
+                    handle_healthcheck_response(Ok(create_healthcheck("valid", false)), &mut model);
+
+                assert!(matches!(
+                    model.network_change_state,
+                    NetworkChangeState::NewIpReachable { .. }
+                ));
+                assert_eq!(model.error_message.as_deref(), Some("user action failed"));
+                assert_eq!(model.success_message.as_deref(), Some("user action done"));
+            }
+
+            #[test]
+            fn old_ip_reachable_keeps_user_messages() {
+                let mut model = Model {
+                    network_change_state: NetworkChangeState::WaitingForOldIp {
+                        old_ip: "192.168.1.100".to_string(),
+                        ui_port: 443,
+                        attempt: 2,
+                    },
+                    error_message: Some("user action failed".to_string()),
+                    success_message: Some("user action done".to_string()),
+                    ..Default::default()
+                };
+
+                let _ =
+                    handle_healthcheck_response(Ok(create_healthcheck("valid", false)), &mut model);
+
+                assert_eq!(model.network_change_state, NetworkChangeState::Idle);
+                assert_eq!(model.error_message.as_deref(), Some("user action failed"));
+                assert_eq!(model.success_message.as_deref(), Some("user action done"));
             }
         }
 
