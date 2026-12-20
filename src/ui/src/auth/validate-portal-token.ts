@@ -46,6 +46,10 @@ export function portalLoginFailedMessage(e: unknown): string {
 	return `The portal login cannot be opened: ${errorText(e)}`
 }
 
+export function portalCallbackFailedMessage(e: unknown): string {
+	return `The portal login failed: ${errorText(e)}`
+}
+
 function errorText(e: unknown): string {
 	if (e instanceof ErrorTimeout) return "Keycloak did not answer in time"
 	return e instanceof Error ? e.message : String(e)
