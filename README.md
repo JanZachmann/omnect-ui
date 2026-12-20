@@ -144,7 +144,8 @@ Since omnect secure OS is designed as generic OS, all specific or optional appli
 
 - deployment of omnect UI docker image via omnect-portal to a device in field
 - device must be online (at least once) in order to receive the deployment and to set initial password
-- after a factory reset omnect UI must be deployed again what requires a connection to azure cloud
+- after a factory reset the device gets its deployment from azure cloud again once it is online and pulls the omnect UI image again; this needs an `imagePullPolicy` other than `never` in the deployment
+- a factory reset deletes the omnect UI password; the initial password must be set again
 
 ## Access omnect UI
 
