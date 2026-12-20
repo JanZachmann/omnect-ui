@@ -35,7 +35,7 @@ All external communication uses encrypted transports. Internal service communica
 | Browser ↔ Backend | bidirectional | HTTPS / WSS | 1977 (configurable) | TLS via rustls, self-signed certificate | UI serving and real-time WebSocket updates |
 | Backend → omnect-device-service | outbound | Unix domain socket | — | OS filesystem permissions | Device control: reboot, factory reset, network config, firmware update |
 | Backend → WiFi commissioning service | outbound | Unix domain socket | — | OS filesystem permissions | WiFi scan, connect, disconnect, forget |
-| Backend → Keycloak (optional) | outbound | HTTPS | configured via `KEYCLOAK_URL` | TLS + RS256 JWT signature, issuer and client check | Portal SSO token validation |
+| Backend → Keycloak | outbound | HTTPS | configured via `KEYCLOAK_URL` | TLS + RS256 JWT signature, issuer and client check | Portal SSO token validation |
 | Internal publish endpoint | localhost only | HTTP | 8000 (configurable) | `X-API-Key` header (UUID, generated per instance) | Receives event publications from omnect-device-service |
 
 ### Transport Security
@@ -47,21 +47,14 @@ All external communication uses encrypted transports. Internal service communica
 
 ### Authentication
 
-#### Local Password Mode (default)
+The first password can only be set after a login to omnect-portal (Keycloak-based OIDC). After that, the local password is used.
 
-1. On first access the UI shows a **Set Password** page — no prior credential exists.
-2. The user sets a password (no username). The password is hashed with **Argon2id** and stored atomically at `/data/config/password`.
-3. On subsequent logins the password is validated against the stored hash and a session cookie is issued.
-4. API clients may alternatively pass `Authorization: Bearer <token>` or HTTP Basic Auth (`:<password>`).
-
-#### Portal SSO Mode (optional)
-
-When configured, Keycloak-based OIDC authentication gates the initial **Set Password** step:
-
-1. The frontend initiates an OIDC flow and obtains a token from Keycloak (RS256-signed JWT).
+1. On first access no password exists. The UI redirects to Keycloak and obtains a token (RS256-signed JWT).
 2. The token is submitted to `POST /token/validate`. The backend fetches Keycloak's realm public key and verifies the RS256 signature. It also checks that the issuer (`iss`) is the configured realm URL and that the token was issued for the `omnect-ui` client (`azp`, or `aud` when the token has no `azp`). An invalid token gets 401. If the backend cannot get the key from Keycloak within 10 s, it answers 503 and the UI shows the reason.
-3. If valid, the backend records a `portal_validated` flag in the session, allowing the user to call `POST /set-password`.
-4. From that point on the local password flow applies.
+3. If valid, the backend records a `portal_validated` flag in the session. Only then does `POST /set-password` accept the password, and the UI shows the **Set Password** page.
+4. The user sets a password (no username). The password is hashed with **Argon2id** and stored atomically at `/data/config/password`.
+5. On later logins the password is validated against the stored hash and a session cookie is issued.
+6. API clients may alternatively pass `Authorization: Bearer <token>` or HTTP Basic Auth (`:<password>`).
 
 ### Session & Token Properties
 
@@ -87,7 +80,7 @@ When configured, Keycloak-based OIDC authentication gates the initial **Set Pass
 
 ### Authorization
 
-Authorization applies in Portal SSO mode when validating Keycloak tokens:
+Authorization applies when the backend validates a Keycloak token before the first password is set:
 
 | Role | Access |
 |---|---|
@@ -117,9 +110,12 @@ Both paths are under `/data`, which is the persistent, writable partition on omn
 - `GET /version` — backend version string
 - `GET /healthcheck` — health probe (CORS enabled for external monitors)
 - `GET /require-set-password` — indicates whether a password has been set
-- `POST /set-password` — set initial password (requires portal session if SSO is configured)
+- `POST /set-password` — set initial password (requires a validated portal token in the session)
 - `POST /token/validate` — validate a Keycloak OIDC token
+- `POST /update-password` — change the password (checks the current password)
+- `POST /logout` — end the session
 - `GET /api/settings` — read timeout settings
+- `GET /wifi/available` — indicates whether WiFi management is available
 
 **Authentication required (session cookie, Bearer token, or Basic Auth):**
 
@@ -131,8 +127,7 @@ Both paths are under `/data`, which is the persistent, writable partition on omn
 - `POST /ack-rollback`, `/ack-factory-reset-result`, `/ack-update-validation` — acknowledge operations
 - `POST /republish` — republish device state
 - `POST /api/settings` — write timeout settings
-- `POST /update-password` — change the current password
-- `/wifi/*` — all WiFi management endpoints
+- the other `/wifi/*` endpoints — WiFi management
 
 ### Security Considerations
 
@@ -238,16 +233,10 @@ The device overview page provides two administrative operations, each guarded by
 
 omnect UI protects device settings with authentication.
 
-**Password login (default):**
-
 - Enter the password on the login page — no username is required
-- On first use, a guided **Set Password** page is shown before the login form is accessible
+- On first use no password exists: the UI redirects to the omnect-portal login, then shows a **Set Password** page
+- When the portal session has expired or its token is rejected, the UI starts the portal login again
 - Passwords are hashed and stored on the device; the session is managed via JWT
-
-**Portal SSO (optional):**
-
-- If the device is configured for OIDC-based portal authentication, the UI detects this automatically and redirects to the identity provider
-- When the portal session expires the UI clears the stale token and re-initiates the login flow
 
 ---
 
