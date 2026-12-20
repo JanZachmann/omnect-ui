@@ -11,6 +11,7 @@ import { wasmModule } from './state'
 import { executeHttpRequest, setEffectsProcessor as setHttpEffectsProcessor } from './http'
 import { executeWebSocketOperation, setEffectsProcessor as setWebSocketEffectsProcessor } from './websocket'
 import { executeTimeRequest, setEffectsProcessor as setTimeEffectsProcessor } from './time'
+import { reportInternalError } from './errors'
 import {
 	Request as CruxRequest,
 	EffectVariantRender,
@@ -68,24 +69,22 @@ export async function processEffects(effectsBytes: Uint8Array): Promise<void> {
 				url: httpRequest.url,
 				headers: httpRequest.headers.map((h) => ({ name: h.name, value: h.value })),
 				body: httpRequest.body,
-			}).catch((error) => {
-				console.error('Failed to execute HTTP request:', error)
-			})
+			}).catch((error) => reportInternalError('Failed to execute HTTP request', error))
 		} else if (effect instanceof EffectVariantWebSocket) {
 			// WebSocket effect: Handle WebSocket subscription
 			const websocketOperation = effect.value
 			console.log(`WebSocket operation:`, websocketOperation)
 
 			// Execute the operation asynchronously
-			executeWebSocketOperation(request.id, websocketOperation).catch((error) => {
-				console.error('Failed to execute WebSocket operation:', error)
-			})
+			executeWebSocketOperation(request.id, websocketOperation).catch((error) =>
+				reportInternalError('Failed to execute WebSocket operation', error)
+			)
 		} else if (effect instanceof EffectVariantTime) {
 			// Time effect: Schedule a timer and resolve when it fires
 			const timeRequest = effect.value
-			executeTimeRequest(request.id, timeRequest).catch((error) => {
-				console.error('Failed to execute Time request:', error)
-			})
+			executeTimeRequest(request.id, timeRequest).catch((error) =>
+				reportInternalError('Failed to execute Time request', error)
+			)
 		} else {
 			console.warn('Unknown effect type:', effect)
 		}

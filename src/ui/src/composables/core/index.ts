@@ -30,7 +30,7 @@ import {
 // Import effects processing
 import { processEffects } from './effects'
 
-import { useSnackbar } from '../useSnackbar'
+import { reportInternalError } from './errors'
 
 // Import WebSocket
 import { setEventSender as setWebSocketEventSender } from './websocket'
@@ -156,8 +156,7 @@ async function sendEventToCore(event: Event): Promise<void> {
 		// Process the resulting effects
 		await processEffects(effectsBytes)
 	} catch (error) {
-		console.error('Failed to send event to core:', error)
-		useSnackbar().showError(`Internal error in the UI: ${error}. Reload the page.`)
+		reportInternalError('Failed to send event to core', error)
 	}
 }
 

@@ -34,6 +34,7 @@ import {
 	type Event,
 } from '../../../../shared_types/generated/typescript/types/shared_types'
 import { BincodeSerializer } from '../../../../shared_types/generated/typescript/bincode/mod'
+import { reportInternalError } from './errors'
 
 // Event sender callback - set by index.ts to avoid circular dependency
 let sendEventCallback: ((event: Event) => Promise<void>) | null = null
@@ -146,6 +147,9 @@ export async function executeWebSocketOperation(requestId: number, operation: an
 			if (subscriptionsStarted) return
 			subscriptionsStarted = true
 
+			// The request is resolved once, outside the try, so a failure in the Core is not
+			// answered with a second response to the same request
+			let output: WebSocketOutputVariantConnected | WebSocketOutputVariantError
 			try {
 				for (const channel of allChannels) {
 					const channelName = webSocketChannelToString(channel)
@@ -154,17 +158,18 @@ export async function executeWebSocketOperation(requestId: number, operation: an
 						parseAndSendChannelEvent(channelName, jsonData)
 					}, channelName)
 				}
-				await sendResponse(new WebSocketOutputVariantConnected())
+				output = new WebSocketOutputVariantConnected()
 			} catch (error) {
 				const errorMessage = error instanceof Error ? error.message : String(error)
-				await sendResponse(new WebSocketOutputVariantError(errorMessage))
+				output = new WebSocketOutputVariantError(errorMessage)
 			}
+			await sendResponse(output)
 		}
 
 		websocketInstance.onConnected(() => {
-			performSubscriptions()
+			performSubscriptions().catch((error) => reportInternalError('Failed to subscribe to channels', error))
 		})
-		performSubscriptions()
+		await performSubscriptions()
 	} else if (operation instanceof WebSocketOperationVariantSubscribe) {
 		const channelName = webSocketChannelToString(operation.channel)
 		await websocketInstance.subscribe((data: unknown) => {

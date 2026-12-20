@@ -107,6 +107,8 @@ pub enum WebSocketEvent {
     TimeoutsUpdated(String),
     Connected,
     Disconnected,
+    #[serde(skip)]
+    SubscribeFailed(String),
 }
 
 /// `WiFi` management events
