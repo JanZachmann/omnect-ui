@@ -84,8 +84,11 @@ pub fn handle(event: AuthEvent, model: &mut Model) -> Command<Effect, Event> {
             )
         }
 
+        // The backend ends all session tokens on a password change, also this one
         AuthEvent::UpdatePasswordResponse(result) => handle_response!(model, result, {
-            on_success: |model, ()| {},
+            on_success: |model, ()| {
+                model.invalidate_session();
+            },
             success_message: "Password updated successfully",
         }),
 
@@ -415,7 +418,7 @@ mod tests {
         }
 
         #[test]
-        fn success_shows_success_message() {
+        fn success_shows_success_message_and_ends_session() {
             let mut model = Model {
                 is_authenticated: true,
                 auth_token: Some("token".into()),
@@ -430,9 +433,8 @@ mod tests {
                 model.success_message,
                 Some("Password updated successfully".into())
             );
-            // Session should remain valid
-            assert!(model.is_authenticated);
-            assert!(model.auth_token.is_some());
+            assert!(!model.is_authenticated);
+            assert!(model.auth_token.is_none());
         }
 
         #[test]

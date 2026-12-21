@@ -305,9 +305,10 @@ test.describe('Authentication', () => {
 
     await page.getByRole('button', { name: /set new password/i }).click();
 
-    // Verify success message and redirect to dashboard
+    // The password change ends the session, so the user logs in again
     await expect(page.getByText(/password updated successfully/i)).toBeVisible();
-    await expect(page.getByText('Common Info')).toBeVisible({ timeout: 10000 });
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByRole('button', { name: /log in/i })).toBeVisible();
   });
 
   test.describe('set-password route guard', () => {

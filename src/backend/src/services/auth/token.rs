@@ -1,10 +1,10 @@
+use actix_web::cookie::Key;
 use anyhow::Result;
 use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode, get_current_timestamp,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, PoisonError, RwLock};
-use uuid::Uuid;
 
 const TOKEN_SUBJECT: &str = "omnect-ui";
 const TOKEN_EXPIRE_HOURS: u64 = 2;
@@ -43,10 +43,19 @@ impl TokenManager {
     ///
     /// # Arguments
     /// * `secret` - Secret key for HMAC-SHA256 signing
+    #[cfg(test)]
     #[must_use]
     pub fn new(secret: &str) -> Self {
         Self {
             key: Arc::new(RwLock::new(SigningKey(secret.as_bytes().into()))),
+        }
+    }
+
+    /// Create a new `TokenManager` with a random signing key
+    #[must_use]
+    pub fn random() -> Self {
+        Self {
+            key: Arc::new(RwLock::new(SigningKey::random())),
         }
     }
 
@@ -60,8 +69,7 @@ impl TokenManager {
 
     /// Replace the signing key with a random one, which ends all issued tokens
     pub fn rotate(&self) {
-        let key = SigningKey(Uuid::new_v4().to_string().as_bytes().into());
-        *self.key.write().unwrap_or_else(PoisonError::into_inner) = key;
+        *self.key.write().unwrap_or_else(PoisonError::into_inner) = SigningKey::random();
     }
 
     #[must_use]
@@ -71,6 +79,10 @@ impl TokenManager {
 }
 
 impl SigningKey {
+    fn random() -> Self {
+        Self(Key::generate().master().into())
+    }
+
     /// Create a new token with the configured expiration and subject
     ///
     /// Returns a signed JWT token string

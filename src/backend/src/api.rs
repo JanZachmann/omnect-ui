@@ -241,8 +241,9 @@ where
 
         let result = PasswordService::store_or_update_password(&body.password);
 
+        // Also on an error: the new hash can be in place when only its check failed
+        token_manager.rotate();
         if result.is_ok() {
-            token_manager.rotate();
             session.purge();
         }
 
@@ -554,6 +555,18 @@ mod tests {
                     .wrap(session_mw)
                     .route("/token/login", web::post().to(TestApi::token).wrap(AuthMw))
                     .route("/token/refresh", web::get().to(TestApi::token).wrap(AuthMw))
+                    // Rotates after AuthMw has authenticated the request
+                    .service(
+                        web::resource("/token/refresh-during-rotation")
+                            .route(web::get().to(TestApi::token))
+                            .wrap_fn(|req, srv| {
+                                req.app_data::<web::Data<TokenManager>>()
+                                    .expect("no TokenManager")
+                                    .rotate();
+                                srv.call(req)
+                            })
+                            .wrap(AuthMw),
+                    )
                     .route("/logout", web::post().to(TestApi::logout))
                     .route("/update-password", web::post().to(TestApi::update_password)),
             )
@@ -670,6 +683,30 @@ mod tests {
             assert_eq!(logout_status(&app, req).await, StatusCode::OK);
 
             assert_eq!(refresh_status(&app, &token).await, StatusCode::OK);
+        }
+
+        #[tokio::test]
+        #[expect(clippy::await_holding_lock)]
+        async fn refresh_during_rotation_gives_no_valid_token() {
+            let _rollback_lock = ROLLBACK_FILE_LOCK.lock().await;
+            let _lock = PasswordService::lock_for_test();
+            PasswordService::store_or_update_password(PASSWORD).expect("failed to store password");
+            let app = create_service().await;
+            let (token, _) = login(&app).await;
+
+            let req = test::TestRequest::get()
+                .uri("/token/refresh-during-rotation")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let new_token = String::from_utf8(test::read_body(resp).await.to_vec())
+                .expect("token is not UTF-8");
+
+            assert_eq!(
+                refresh_status(&app, &new_token).await,
+                StatusCode::UNAUTHORIZED
+            );
         }
 
         #[tokio::test]
