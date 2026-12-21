@@ -207,11 +207,13 @@ async function initializeCore(): Promise<void> {
 			// fresh JWT, avoiding a forced re-login on every page refresh.
 			// The content-type guard prevents accidentally treating SPA-fallback HTML (served
 			// by Vite for unmatched routes) as a valid token.
+			let sessionRestored = false
 			try {
 				const refreshRes = await fetch('token/refresh', { credentials: 'include' })
 				if (refreshRes.ok && refreshRes.headers.get('content-type')?.startsWith('text/plain')) {
 					const token = await refreshRes.text()
 					await sendEventToCore(new EventVariantAuth(new AuthEventVariantRestoreSession(token)))
+					sessionRestored = true
 				}
 			} catch {
 				// Network error during restore — proceed without session; user will be prompted to log in.
@@ -224,8 +226,11 @@ async function initializeCore(): Promise<void> {
 			const hostname = window.location.hostname
 			await sendEventToCore(new EventVariantUi(new UiEventVariantSetBrowserHostname(hostname)))
 
-			// Fetch initial healthcheck (version mismatch detection, acked flags)
-			await sendEventToCore(new EventVariantDevice(new DeviceEventVariantFetchInitialHealthcheck()))
+			// Without a session the login page still needs the healthcheck (version mismatch).
+			// A restored session fetches it in the Core.
+			if (!sessionRestored) {
+				await sendEventToCore(new EventVariantDevice(new DeviceEventVariantFetchInitialHealthcheck()))
+			}
 
 			// Expose for E2E tests to spoof hostname
 			;(window as any).setBrowserHostname = (h: string) => {
