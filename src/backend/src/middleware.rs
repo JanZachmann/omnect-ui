@@ -71,9 +71,13 @@ where
                 error!("failed to get TokenManager.");
                 return Ok(unauthorized_error(req).map_into_right_body());
             };
+            // Taken before any check, so a key rotation during a password check
+            // also makes the handler's new token invalid
+            let signing_key = token_manager.signing_key();
 
             // 1. Check Session Cookie
-            if token_manager.verify_token(&token) {
+            if signing_key.verify_token(&token) {
+                req.extensions_mut().insert(signing_key);
                 let res = service.call(req).await?;
                 return Ok(res.map_into_left_body());
             }
@@ -89,7 +93,7 @@ where
                 Some(h) if h.starts_with("Bearer ") => {
                     BearerAuth::from_request(req.request(), &mut payload)
                         .await
-                        .is_ok_and(|auth| token_manager.verify_token(auth.token()))
+                        .is_ok_and(|auth| signing_key.verify_token(auth.token()))
                 }
                 // 3. Check Basic Auth
                 Some(h) if h.starts_with("Basic ") => {
@@ -102,6 +106,7 @@ where
 
             if is_authorized {
                 req.set_payload(payload);
+                req.extensions_mut().insert(signing_key);
                 let res = service.call(req).await?;
                 return Ok(res.map_into_left_body());
             }

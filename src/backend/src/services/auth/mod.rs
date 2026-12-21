@@ -6,4 +6,4 @@ pub mod token;
 pub use authorization::AuthorizationService;
 pub use password::PasswordService;
 pub use session_key::SessionKeyService;
-pub use token::TokenManager;
+pub use token::{SigningKey, TokenManager};

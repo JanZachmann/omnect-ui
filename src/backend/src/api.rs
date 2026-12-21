@@ -13,7 +13,8 @@ use crate::{
     omnect_device_service_client::{DeviceServiceClient, FactoryReset, RunUpdate},
     services::{
         auth::{
-            AuthorizationService, PasswordService, TokenManager, authorization::FleetIdUnavailable,
+            AuthorizationService, PasswordService, SigningKey, TokenManager,
+            authorization::FleetIdUnavailable,
         },
         firmware::FirmwareService,
         marker,
@@ -27,7 +28,8 @@ use crate::{
 use actix_files::NamedFile;
 use actix_multipart::Multipart;
 use actix_session::Session;
-use actix_web::{HttpResponse, Responder, web};
+use actix_web::{FromRequest, HttpRequest, HttpResponse, Responder, web};
+use actix_web_httpauth::extractors::bearer::BearerAuth;
 use anyhow::Result;
 use futures_util::StreamExt;
 use log::{debug, error};
@@ -124,15 +126,33 @@ where
         handle_service_result(api.service_client.reboot().await, "reboot")
     }
 
-    pub async fn token(session: Session, token_manager: web::Data<TokenManager>) -> impl Responder {
+    pub async fn token(session: Session, signing_key: web::ReqData<SigningKey>) -> impl Responder {
         debug!("token() called");
 
         NetworkConfigService::cancel_rollback();
-        Self::session_token(session, token_manager)
+        Self::session_token(session, &signing_key)
     }
 
-    pub async fn logout(session: Session) -> impl Responder {
+    /// Ends all issued tokens if the request is authenticated. The route is
+    /// public, so a logout with an expired token still clears the session.
+    pub async fn logout(
+        req: HttpRequest,
+        session: Session,
+        token_manager: web::Data<TokenManager>,
+    ) -> impl Responder {
         debug!("logout() called");
+
+        let session_token = session.get::<String>("token").ok().flatten();
+        let bearer_token = BearerAuth::extract(&req).await.ok();
+        let authenticated = session_token
+            .iter()
+            .map(String::as_str)
+            .chain(bearer_token.as_ref().map(BearerAuth::token))
+            .any(|token| token_manager.verify_token(token));
+
+        if authenticated {
+            token_manager.rotate();
+        }
         session.purge();
         HttpResponse::Ok().finish()
     }
@@ -204,12 +224,13 @@ where
             return HttpResponse::InternalServerError().body(e.to_string());
         }
 
-        Self::session_token(session, token_manager)
+        Self::session_token(session, &token_manager.signing_key())
     }
 
     pub async fn update_password(
         body: web::Json<UpdatePasswordRequest>,
         session: Session,
+        token_manager: web::Data<TokenManager>,
     ) -> impl Responder {
         debug!("update_password() called");
 
@@ -221,6 +242,7 @@ where
         let result = PasswordService::store_or_update_password(&body.password);
 
         if result.is_ok() {
+            token_manager.rotate();
             session.purge();
         }
 
@@ -322,8 +344,8 @@ where
         )
     }
 
-    fn session_token(session: Session, token_manager: web::Data<TokenManager>) -> HttpResponse {
-        let token = match token_manager.create_token() {
+    fn session_token(session: Session, signing_key: &SigningKey) -> HttpResponse {
+        let token = match signing_key.create_token() {
             Ok(token) => token,
             Err(e) => {
                 error!("failed to create token: {e:#}");
@@ -500,5 +522,199 @@ mod tests {
             "failed to set update validation acked marker: ",
         )
         .await;
+    }
+
+    mod token_rotation {
+        use super::*;
+        use crate::middleware::AuthMw;
+        use actix_session::{SessionMiddleware, storage::CookieSessionStore};
+        use actix_web::{
+            App,
+            cookie::{Cookie, Key},
+            dev::{Service, ServiceResponse},
+            test,
+        };
+        use base64::prelude::*;
+
+        const PASSWORD: &str = "some-password";
+
+        // actix's test service uses Rc internally, so the returned future cannot be Send.
+        #[allow(clippy::future_not_send)]
+        async fn create_service()
+        -> impl Service<actix_http::Request, Response = ServiceResponse, Error = actix_web::Error>
+        {
+            let session_mw =
+                SessionMiddleware::builder(CookieSessionStore::default(), Key::generate())
+                    .cookie_secure(false)
+                    .build();
+
+            test::init_service(
+                App::new()
+                    .app_data(web::Data::new(TokenManager::new("test-secret-key!")))
+                    .wrap(session_mw)
+                    .route("/token/login", web::post().to(TestApi::token).wrap(AuthMw))
+                    .route("/token/refresh", web::get().to(TestApi::token).wrap(AuthMw))
+                    .route("/logout", web::post().to(TestApi::logout))
+                    .route("/update-password", web::post().to(TestApi::update_password)),
+            )
+            .await
+        }
+
+        #[allow(clippy::future_not_send)]
+        async fn login(
+            app: &impl Service<
+                actix_http::Request,
+                Response = ServiceResponse,
+                Error = actix_web::Error,
+            >,
+        ) -> (String, Cookie<'static>) {
+            let credentials = BASE64_STANDARD.encode(format!(":{PASSWORD}"));
+            let req = test::TestRequest::post()
+                .uri("/token/login")
+                .insert_header(("Authorization", format!("Basic {credentials}")))
+                .to_request();
+            let resp = test::call_service(app, req).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+
+            let cookie = resp
+                .response()
+                .cookies()
+                .next()
+                .expect("login sets no session cookie")
+                .into_owned();
+            let token = String::from_utf8(test::read_body(resp).await.to_vec())
+                .expect("token is not UTF-8");
+            (token, cookie)
+        }
+
+        #[allow(clippy::future_not_send)]
+        async fn refresh_status(
+            app: &impl Service<
+                actix_http::Request,
+                Response = ServiceResponse,
+                Error = actix_web::Error,
+            >,
+            token: &str,
+        ) -> StatusCode {
+            let req = test::TestRequest::get()
+                .uri("/token/refresh")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .to_request();
+            test::call_service(app, req).await.status()
+        }
+
+        #[allow(clippy::future_not_send)]
+        async fn logout_status(
+            app: &impl Service<
+                actix_http::Request,
+                Response = ServiceResponse,
+                Error = actix_web::Error,
+            >,
+            req: test::TestRequest,
+        ) -> StatusCode {
+            test::call_service(app, req.uri("/logout").to_request())
+                .await
+                .status()
+        }
+
+        #[tokio::test]
+        #[expect(clippy::await_holding_lock)]
+        async fn logout_with_session_ends_issued_tokens() {
+            let _rollback_lock = ROLLBACK_FILE_LOCK.lock().await;
+            let _lock = PasswordService::lock_for_test();
+            PasswordService::store_or_update_password(PASSWORD).expect("failed to store password");
+            let app = create_service().await;
+            let (token, cookie) = login(&app).await;
+
+            let status = logout_status(&app, test::TestRequest::post().cookie(cookie)).await;
+
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(refresh_status(&app, &token).await, StatusCode::UNAUTHORIZED);
+        }
+
+        #[tokio::test]
+        #[expect(clippy::await_holding_lock)]
+        async fn logout_with_bearer_ends_issued_tokens() {
+            let _rollback_lock = ROLLBACK_FILE_LOCK.lock().await;
+            let _lock = PasswordService::lock_for_test();
+            PasswordService::store_or_update_password(PASSWORD).expect("failed to store password");
+            let app = create_service().await;
+            let (token, _) = login(&app).await;
+
+            let req = test::TestRequest::post()
+                .insert_header(("Authorization", format!("Bearer {token}")));
+            assert_eq!(logout_status(&app, req).await, StatusCode::OK);
+
+            assert_eq!(refresh_status(&app, &token).await, StatusCode::UNAUTHORIZED);
+        }
+
+        #[tokio::test]
+        #[expect(clippy::await_holding_lock)]
+        async fn logout_without_valid_token_keeps_issued_tokens() {
+            let _rollback_lock = ROLLBACK_FILE_LOCK.lock().await;
+            let _lock = PasswordService::lock_for_test();
+            PasswordService::store_or_update_password(PASSWORD).expect("failed to store password");
+            let app = create_service().await;
+            let (token, _) = login(&app).await;
+            let foreign_token = TokenManager::new("other-secret-key!")
+                .signing_key()
+                .create_token()
+                .expect("failed to create token");
+
+            assert_eq!(
+                logout_status(&app, test::TestRequest::post()).await,
+                StatusCode::OK
+            );
+            let req = test::TestRequest::post()
+                .insert_header(("Authorization", format!("Bearer {foreign_token}")));
+            assert_eq!(logout_status(&app, req).await, StatusCode::OK);
+
+            assert_eq!(refresh_status(&app, &token).await, StatusCode::OK);
+        }
+
+        #[tokio::test]
+        #[expect(clippy::await_holding_lock)]
+        async fn update_password_ends_issued_tokens() {
+            let _rollback_lock = ROLLBACK_FILE_LOCK.lock().await;
+            let _lock = PasswordService::lock_for_test();
+            PasswordService::store_or_update_password(PASSWORD).expect("failed to store password");
+            let app = create_service().await;
+            let (token, _) = login(&app).await;
+
+            let req = test::TestRequest::post()
+                .uri("/update-password")
+                .set_json(UpdatePasswordRequest {
+                    current_password: PASSWORD.to_string(),
+                    password: "new-password".to_string(),
+                })
+                .to_request();
+            assert_eq!(test::call_service(&app, req).await.status(), StatusCode::OK);
+
+            assert_eq!(refresh_status(&app, &token).await, StatusCode::UNAUTHORIZED);
+        }
+
+        #[tokio::test]
+        #[expect(clippy::await_holding_lock)]
+        async fn update_password_with_wrong_current_password_keeps_issued_tokens() {
+            let _rollback_lock = ROLLBACK_FILE_LOCK.lock().await;
+            let _lock = PasswordService::lock_for_test();
+            PasswordService::store_or_update_password(PASSWORD).expect("failed to store password");
+            let app = create_service().await;
+            let (token, _) = login(&app).await;
+
+            let req = test::TestRequest::post()
+                .uri("/update-password")
+                .set_json(UpdatePasswordRequest {
+                    current_password: "wrong-password".to_string(),
+                    password: "new-password".to_string(),
+                })
+                .to_request();
+            assert_eq!(
+                test::call_service(&app, req).await.status(),
+                StatusCode::BAD_REQUEST
+            );
+
+            assert_eq!(refresh_status(&app, &token).await, StatusCode::OK);
+        }
     }
 }

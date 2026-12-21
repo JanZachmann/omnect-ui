@@ -135,6 +135,12 @@ test.describe('Authentication', () => {
     // SetPasswordResponse now authenticates directly (token in response body),
     // so useAuthNavigation redirects to dashboard immediately.
     await expect(page.getByText('Common Info')).toBeVisible({ timeout: 10000 });
+
+    // The Keycloak user is no longer needed once the password is set
+    const oidcKeys = await page.evaluate(() =>
+      Object.keys(window.localStorage).filter((key) => key.startsWith('oidc.user:')),
+    );
+    expect(oidcKeys).toEqual([]);
   });
 
   test('auto-authenticates after setting password via direct navigation', async ({ page }) => {

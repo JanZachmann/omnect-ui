@@ -693,7 +693,7 @@ mod tests {
     async fn protected_routes_succeed_with_valid_bearer() {
         let app = create_route_auth_service().await;
         let token_manager = TokenManager::new(TOKEN_SECRET);
-        let token = token_manager.create_token().unwrap();
+        let token = token_manager.signing_key().create_token().unwrap();
 
         let protected = vec![("GET", "/ws"), ("POST", "/network"), ("POST", "/republish")];
 

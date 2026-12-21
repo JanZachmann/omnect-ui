@@ -3,7 +3,8 @@ use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode, get_current_timestamp,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
+use uuid::Uuid;
 
 const TOKEN_SUBJECT: &str = "omnect-ui";
 const TOKEN_EXPIRE_HOURS: u64 = 2;
@@ -22,15 +23,20 @@ struct Claims {
 /// - Session authentication
 ///
 /// This struct is cheap to clone (uses Arc internally) and can be safely
-/// shared across threads and added to application data.
+/// shared across threads and added to application data. All clones share
+/// one signing key, so `rotate` ends the tokens of every clone.
 #[derive(Clone)]
 pub struct TokenManager {
-    inner: Arc<TokenManagerInner>,
+    key: Arc<RwLock<SigningKey>>,
 }
 
-struct TokenManagerInner {
-    key: Vec<u8>,
-}
+/// Snapshot of the signing key at one point in time
+///
+/// A token signed with a snapshot taken before `TokenManager::rotate` is
+/// invalid. A handler signs with the snapshot that authenticated its
+/// request, so a rotation during the request cannot give it a valid token.
+#[derive(Clone)]
+pub struct SigningKey(Arc<[u8]>);
 
 impl TokenManager {
     /// Create a new `TokenManager`
@@ -40,12 +46,31 @@ impl TokenManager {
     #[must_use]
     pub fn new(secret: &str) -> Self {
         Self {
-            inner: Arc::new(TokenManagerInner {
-                key: secret.as_bytes().to_vec(),
-            }),
+            key: Arc::new(RwLock::new(SigningKey(secret.as_bytes().into()))),
         }
     }
 
+    #[must_use]
+    pub fn signing_key(&self) -> SigningKey {
+        self.key
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replace the signing key with a random one, which ends all issued tokens
+    pub fn rotate(&self) {
+        let key = SigningKey(Uuid::new_v4().to_string().as_bytes().into());
+        *self.key.write().unwrap_or_else(PoisonError::into_inner) = key;
+    }
+
+    #[must_use]
+    pub fn verify_token(&self, token: &str) -> bool {
+        self.signing_key().verify_token(token)
+    }
+}
+
+impl SigningKey {
     /// Create a new token with the configured expiration and subject
     ///
     /// Returns a signed JWT token string
@@ -59,7 +84,7 @@ impl TokenManager {
             exp,
         };
 
-        EncodingKey::from_secret(&self.inner.key)
+        EncodingKey::from_secret(&self.0)
             .and_then(|key| encode(&Header::default(), &claims, &key))
             .map_err(|e| anyhow::anyhow!("failed to create token: {e:#}"))
     }
@@ -79,7 +104,7 @@ impl TokenManager {
         validation.sub = Some(TOKEN_SUBJECT.to_string());
         validation.validate_exp = true;
 
-        DecodingKey::from_secret(&self.inner.key)
+        DecodingKey::from_secret(&self.0)
             .and_then(|key| decode::<Claims>(token, &key, &validation))
             .is_ok()
     }
@@ -92,7 +117,10 @@ mod tests {
     #[test]
     fn test_create_and_verify_token() {
         let manager = TokenManager::new("test-secret-key!");
-        let token = manager.create_token().expect("should create token");
+        let token = manager
+            .signing_key()
+            .create_token()
+            .expect("should create token");
 
         assert_ne!(token, "");
         assert!(manager.verify_token(&token));
@@ -110,9 +138,43 @@ mod tests {
     fn test_verify_token_wrong_secret() {
         let manager1 = TokenManager::new("first-secret-key!");
         let manager2 = TokenManager::new("other-secret-key!");
-        let token = manager1.create_token().expect("should create token");
+        let token = manager1
+            .signing_key()
+            .create_token()
+            .expect("should create token");
 
         // Token created with secret1 should not verify with secret2
         assert!(!manager2.verify_token(&token));
+    }
+
+    #[test]
+    fn test_rotate_ends_tokens_of_all_clones() {
+        let manager = TokenManager::new("test-secret-key!");
+        let clone = manager.clone();
+        let token = manager
+            .signing_key()
+            .create_token()
+            .expect("should create token");
+
+        clone.rotate();
+
+        assert!(!manager.verify_token(&token));
+        assert!(!clone.verify_token(&token));
+        let new_token = manager
+            .signing_key()
+            .create_token()
+            .expect("should create token");
+        assert!(clone.verify_token(&new_token));
+    }
+
+    #[test]
+    fn test_token_of_old_signing_key_is_invalid_after_rotate() {
+        let manager = TokenManager::new("test-secret-key!");
+        let old_key = manager.signing_key();
+
+        manager.rotate();
+
+        let token = old_key.create_token().expect("should create token");
+        assert!(!manager.verify_token(&token));
     }
 }
