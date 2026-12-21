@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import {
   mockConfig,
   mockLoginSuccess,
@@ -15,6 +15,35 @@ import { fillPasswordFields, mockHealthcheck, setupAndLogin } from './fixtures/t
 
 // requestTimeoutInSeconds in src/auth/oidc.ts
 const OIDC_REQUEST_TIMEOUT_MS = 10_000;
+
+const KEYCLOAK_URL = 'http://localhost:8080';
+
+async function mockOidcDiscovery(page: Page) {
+  await page.route('**/.well-known/openid-configuration', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        issuer: KEYCLOAK_URL,
+        authorization_endpoint: `${KEYCLOAK_URL}/auth`,
+        token_endpoint: `${KEYCLOAK_URL}/token`,
+        jwks_uri: `${KEYCLOAK_URL}/certs`,
+        response_types_supported: ['code'],
+        subject_types_supported: ['public'],
+        id_token_signing_alg_values_supported: ['RS256'],
+      }),
+    });
+  });
+}
+
+// Matches only the redirect to the authorization endpoint: the discovery request goes to the
+// same host.
+function waitForAuthorizationRequest(page: Page) {
+  return page.waitForRequest((req) => {
+    const url = new URL(req.url());
+    return url.origin === KEYCLOAK_URL && url.pathname === '/auth';
+  });
+}
 
 test.describe('Authentication', () => {
   test.beforeEach(async ({ page }) => {
@@ -145,14 +174,12 @@ test.describe('Authentication', () => {
       await route.fulfill({ status: 401 });
     });
 
-    // Intercept the redirect to Keycloak (mocked authority) to verify it's attempted.
-    // We expect a navigation away from the app to the Keycloak URL.
-    const redirectPromise = page.waitForRequest(req => req.url().includes('localhost:8080'));
+    await mockOidcDiscovery(page);
+    const authorizationRequest = waitForAuthorizationRequest(page);
 
     await page.goto('/set-password');
 
-    // Wait for the redirect to be triggered
-    await redirectPromise;
+    await authorizationRequest;
   });
 
   test('re-triggers OIDC login when session expires during submission', async ({ page }) => {
@@ -172,36 +199,17 @@ test.describe('Authentication', () => {
       }
     });
 
-    // Mock OIDC discovery so signinRedirect() can proceed
-    await page.route('**/.well-known/openid-configuration', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          issuer: 'http://localhost:8080',
-          authorization_endpoint: 'http://localhost:8080/auth',
-          token_endpoint: 'http://localhost:8080/token',
-          jwks_uri: 'http://localhost:8080/certs',
-          response_types_supported: ['code'],
-          subject_types_supported: ['public'],
-          id_token_signing_alg_values_supported: ['RS256'],
-        }),
-      });
-    });
+    await mockOidcDiscovery(page);
 
     await page.goto('/set-password');
     await expect(page.getByRole('heading', { name: /set password/i })).toBeVisible();
 
-    // Intercept the Keycloak redirect to verify it happens
-    const oidcRedirect = page.waitForURL(/localhost:8080/, { timeout: 5000 }).catch(() => null);
+    const authorizationRequest = waitForAuthorizationRequest(page);
 
     await fillPasswordFields(page, ['new-password', 'new-password']);
     await page.getByRole('button', { name: /set password/i }).click();
 
-    // Should redirect to Keycloak for re-authentication
-    await oidcRedirect;
-    // Page navigated away from the app — either to Keycloak or chrome-error (no real Keycloak)
-    await expect(page).not.toHaveURL(/localhost:5173/, { timeout: 5000 });
+    await authorizationRequest;
   });
 
   test('shows an inline error when the portal login cannot be opened during submission', async ({ page }) => {
