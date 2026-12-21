@@ -319,8 +319,9 @@ macro_rules! auth_post {
                 crux_core::render::render(),
                 $crate::HttpCmd::post($crate::build_url($endpoint))
                     .header("Authorization", format!("Bearer {token}"))
-                    .header("Content-Type", "application/json")
                     .body_string($body)
+                    // after the body: setting a body overwrites Content-Type with the body's mime type
+                    .header("Content-Type", "application/json")
                     .build()
                     .then_send(|result| {
                         $crate::authenticated_response(
@@ -379,8 +380,9 @@ macro_rules! auth_post {
                 crux_core::render::render(),
                 $crate::HttpCmd::post($crate::build_url($endpoint))
                     .header("Authorization", format!("Bearer {token}"))
-                    .header("Content-Type", "application/json")
                     .body_string($body)
+                    // after the body: setting a body overwrites Content-Type with the body's mime type
+                    .header("Content-Type", "application/json")
                     .build()
                     .then_send(|result| {
                         $crate::authenticated_response(
