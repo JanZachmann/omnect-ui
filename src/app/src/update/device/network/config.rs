@@ -202,7 +202,40 @@ pub fn handle_set_network_config_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{NetworkChangeState, NetworkFormState};
+    use crate::{
+        EffectTestExt,
+        types::{NetworkChangeState, NetworkFormState},
+    };
+
+    #[test]
+    fn request_is_sent_as_json() {
+        let mut model = Model {
+            auth_token: Some("token".to_string()),
+            ..Default::default()
+        };
+        let config = r#"{
+            "isServerAddr": false,
+            "ipChanged": false,
+            "name": "wlan0",
+            "dhcp": true,
+            "gateway": [],
+            "dns": [],
+            "switchingToDhcp": false
+        }"#
+        .to_string();
+
+        let mut cmd = handle_set_network_config(config, &mut model);
+
+        cmd.expect_render().expect_http_with(|op| {
+            assert_eq!(op.url, "https://relative/network");
+            let content_type = op
+                .headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+                .map(|h| h.value.as_str());
+            assert_eq!(content_type, Some("application/json"));
+        });
+    }
 
     #[test]
     fn static_ip_with_rollback_enters_waiting_state() {
