@@ -196,7 +196,7 @@ fn handle_ack_response(result: Result<(), String>, model: &mut Model) -> Command
     crux_core::render::render()
 }
 
-fn build_initial_healthcheck_cmd() -> Command<Effect, Event> {
+pub(crate) fn build_initial_healthcheck_cmd() -> Command<Effect, Event> {
     // crux_http converts 4xx/5xx to HttpError::Http but preserves the body.
     // The backend returns 503 on version mismatch with a valid JSON body,
     // so we must parse the body from both success and error paths.

@@ -156,8 +156,8 @@ watch(
 // Watch for update validation status (arrives via WebSocket and healthcheck).
 // Uses a combined watch so the condition is re-evaluated whenever either changes:
 // - status: set by WebSocket history replay on (re-)login
-// - ackedInHealthcheck: live Core value, reset to false by reconnection-polling after a new
-//   update cycle — overrides the stale sessionStorage flag in the same SPA session
+// - ackedInHealthcheck: live Core value, reset to false by reconnection-polling or by the
+//   healthcheck after a login — overrides the stale sessionStorage flag in the same SPA session
 watch(
 	[
 		() => viewModel.updateValidationStatus?.status,
@@ -177,9 +177,8 @@ watch(
 	}
 )
 
-// Initial healthcheck is fetched during Core initialization (initializeCore)
-// to avoid a race condition where App.vue mounts before the router guard
-// finishes loading WASM.
+// The healthcheck is fetched during Core initialization (initializeCore) and by the Core
+// after each login, not here: App.vue mounts before the router guard finishes loading WASM.
 </script>
 
 <template>

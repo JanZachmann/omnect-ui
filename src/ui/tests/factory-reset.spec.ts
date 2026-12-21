@@ -1,7 +1,10 @@
 import { type Page, test, expect } from '@playwright/test';
-import { fillPasswordFields, setupAndLogin } from './fixtures/test-setup';
+import { fillPasswordFields, mockHealthcheck, setupAndLogin } from './fixtures/test-setup';
 import { mockPortalAuth, mockSetPasswordSuccess } from './fixtures/mock-api';
-import { publishToWebsocket } from './fixtures/websocket';
+import { publishToWebsocket, resetWebsocket } from './fixtures/websocket';
+
+// Time for the Core to apply a response and for a modal to open
+const MODAL_SETTLE_MS = 1000;
 
 test.describe('Device Factory Reset', () => {
   test.beforeEach(async ({ page }) => {
@@ -344,6 +347,51 @@ test.describe('Device Factory Reset - Result Acknowledgement', () => {
 
     await expect(page).toHaveURL(/\/login/, { timeout: 15000 });
     await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible();
+    await expect(page.getByText('Factory Reset Completed', { exact: true })).not.toBeVisible();
+  });
+
+  // Logs out without a page reload, as the session ends when the device reboots
+  async function logout(page: Page) {
+    await page.route('**/logout', (route) => route.fulfill({ status: 200, body: '' }));
+    await page.locator('[data-cy="user-menu"]').click();
+    await page.getByRole('button', { name: /logout/i }).click();
+    await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible();
+  }
+
+  async function login(page: Page) {
+    const healthcheck = page.waitForResponse('**/healthcheck');
+    await page.getByPlaceholder(/enter your password/i).fill('password');
+    await page.getByRole('button', { name: /log in/i }).click();
+    await expect(page.getByText('Common Info')).toBeVisible();
+    await healthcheck;
+  }
+
+  test('a login without a page reload takes the ack state of the current boot', async ({ page }) => {
+    await setupAndLogin(page);
+    await publishResult(page);
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByText('Factory Reset Completed', { exact: true })).not.toBeVisible();
+    await logout(page);
+
+    // The device rebooted while this page stayed open, so the ack of the earlier boot is gone
+    await mockHealthcheck(page, { factoryResetResultAcked: false });
+    await login(page);
+
+    await expect(page.getByText('Factory Reset Completed', { exact: true })).toBeVisible({ timeout: 5000 });
+  });
+
+  test('a login without a page reload does not show a result of an earlier boot', async ({ page }) => {
+    await setupAndLogin(page);
+    await publishResult(page);
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+    await logout(page);
+
+    // The new boot has no result and its acked flag is false
+    await resetWebsocket();
+    await mockHealthcheck(page, { factoryResetResultAcked: false });
+    await login(page);
+    await page.waitForTimeout(MODAL_SETTLE_MS);
+
     await expect(page.getByText('Factory Reset Completed', { exact: true })).not.toBeVisible();
   });
 });
