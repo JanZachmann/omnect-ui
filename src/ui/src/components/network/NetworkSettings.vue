@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type DeepReadonly } from "vue"
-import { useSnackbar } from "../../composables/useSnackbar"
 import { useCore, NetworkConfigRequest } from "../../composables/useCore"
 import type { DeviceNetwork } from "../../composables/useCore"
 import { useClipboard } from "../../composables/useClipboard"
 
-const { showError } = useSnackbar()
 const { viewModel, setNetworkConfig, networkFormReset, networkFormUpdate } = useCore()
 const { copy } = useClipboard()
 
@@ -30,8 +28,10 @@ const gateways = ref(props.networkAdapter?.ipv4?.gateways?.join("\n") || "")
 const addressAssignment = ref(props.networkAdapter?.ipv4?.addrs[0]?.dhcp ? "dhcp" : "static")
 const subnetMask = ref(cidrToSubnet(props.networkAdapter?.ipv4?.addrs[0]?.prefixLen ?? 24))
 
-// State flags
-const isSubmitting = ref(false)
+const isSubmitting = computed(() =>
+    viewModel.networkFormState?.type === 'submitting' &&
+    viewModel.networkFormState.adapterName === props.networkAdapter.name
+)
 const isSyncingFromCore = ref(false)
 
 const syncLocalFieldsFromCore = (formData: any) => {
@@ -97,35 +97,6 @@ const restoreSettings = () => {
     networkFormReset(props.networkAdapter.name)
 }
 
-watch(
-	() => viewModel.errorMessage,
-	(newMessage) => {
-		if (newMessage) {
-			showError(newMessage)
-			isSubmitting.value = false
-		}
-	}
-)
-
-watch(
-	() => viewModel.successMessage,
-	(newMessage) => {
-		if (newMessage) {
-			isSubmitting.value = false
-            confirmationModalOpen.value = false
-		}
-	}
-)
-
-watch(
-	() => viewModel.networkFormState,
-	(newState) => {
-		if (isSubmitting.value && newState?.type !== 'submitting') {
-			isSubmitting.value = false
-		}
-	}
-)
-
 const submit = async () => {
     if (isRollbackRequired.value) {
         confirmationModalOpen.value = true
@@ -135,7 +106,6 @@ const submit = async () => {
 }
 
 const submitNetworkConfig = async (includeRollback: boolean) => {
-    isSubmitting.value = true
     confirmationModalOpen.value = false
 
     const config = new NetworkConfigRequest(

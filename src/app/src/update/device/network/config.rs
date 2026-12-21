@@ -16,6 +16,8 @@ use super::verification::{
 /// Success message for network configuration update
 const NETWORK_CONFIG_SUCCESS: &str = "Network configuration updated";
 
+const SET_NETWORK_CONFIG_ACTION: &str = "Set network config";
+
 /// Handle network configuration request
 pub fn handle_set_network_config(config: String, model: &mut Model) -> Command<Effect, Event> {
     // Parse the JSON config to extract metadata
@@ -23,6 +25,11 @@ pub fn handle_set_network_config(config: String, model: &mut Model) -> Command<E
 
     match parsed_config {
         Ok(mut config_req) => {
+            // No request is sent, so the form must not wait for a response
+            if model.auth_token.is_none() {
+                return crate::handle_auth_error(model, SET_NETWORK_CONFIG_ACTION);
+            }
+
             let is_server_addr = model.is_current_adapter(&config_req.name);
 
             // If we are in editing state, we might need to fix up the netmask from the form's subnet_mask
@@ -69,7 +76,7 @@ pub fn handle_set_network_config(config: String, model: &mut Model) -> Command<E
                 model,
                 "/network",
                 SetNetworkConfigResponse,
-                "Set network config",
+                SET_NETWORK_CONFIG_ACTION,
                 body_string: body,
                 expect_json: crate::types::SetNetworkConfigResponse
             )
@@ -201,6 +208,7 @@ mod tests {
     fn static_ip_with_rollback_enters_waiting_state() {
         let mut model = Model {
             current_connection_adapter: Some("eth0".to_string()),
+            auth_token: Some("token".into()),
             ..Default::default()
         };
         let config = r#"{
@@ -229,6 +237,7 @@ mod tests {
     fn static_ip_without_rollback_enters_waiting_state() {
         let mut model = Model {
             current_connection_adapter: Some("eth0".to_string()),
+            auth_token: Some("token".into()),
             ..Default::default()
         };
         let config = r#"{
@@ -257,6 +266,7 @@ mod tests {
     fn dhcp_with_rollback_enters_waiting_state() {
         let mut model = Model {
             current_connection_adapter: Some("eth0".to_string()),
+            auth_token: Some("token".into()),
             ..Default::default()
         };
         let config = r#"{
@@ -283,6 +293,7 @@ mod tests {
     fn dhcp_without_rollback_goes_to_idle() {
         let mut model = Model {
             current_connection_adapter: Some("eth0".to_string()),
+            auth_token: Some("token".into()),
             ..Default::default()
         };
         let config =
@@ -413,5 +424,49 @@ mod tests {
         ));
         assert!(model.network_form_dirty);
         assert_eq!(model.error_message, Some("Failed to set config".into()));
+    }
+
+    #[test]
+    fn save_without_session_leaves_the_form_editable() {
+        let form = crate::types::NetworkFormData {
+            name: "eth0".to_string(),
+            ..Default::default()
+        };
+        let editing = NetworkFormState::Editing {
+            adapter_name: "eth0".to_string(),
+            form_data: form.clone(),
+            original_data: form,
+            errors: HashMap::new(),
+        };
+        let mut model = Model {
+            current_connection_adapter: Some("eth0".to_string()),
+            network_form_state: editing.clone(),
+            network_form_dirty: true,
+            ..Default::default()
+        };
+        let config = r#"{
+            "isServerAddr": true,
+            "ipChanged": false,
+            "name": "eth0",
+            "dhcp": true,
+            "gateway": [],
+            "dns": [],
+            "enableRollback": true,
+            "switchingToDhcp": true
+        }"#
+        .to_string();
+
+        let _ = handle_set_network_config(config, &mut model);
+
+        assert_eq!(model.network_form_state, editing);
+        assert!(model.network_form_dirty);
+        assert!(matches!(
+            model.network_change_state,
+            NetworkChangeState::Idle
+        ));
+        assert_eq!(
+            model.error_message,
+            Some("Set network config failed: Not authenticated".into())
+        );
     }
 }
