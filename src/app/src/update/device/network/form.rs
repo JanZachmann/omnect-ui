@@ -65,6 +65,7 @@ pub fn handle_network_form_update(
                     form_data.ip_address.clone_from(&original_data.ip_address);
                     form_data.subnet_mask.clone_from(&original_data.subnet_mask);
                     form_data.gateways.clone_from(&original_data.gateways);
+                    form_data.dns.clone_from(&original_data.dns);
                 }
 
                 let mut errors = HashMap::new();
@@ -258,6 +259,7 @@ mod tests {
             changed_data.ip_address = "192.168.1.150".to_string();
             changed_data.subnet_mask = "255.255.0.0".to_string();
             changed_data.gateways = vec!["192.168.1.254".to_string()];
+            changed_data.dns = vec!["1.1.1.1".to_string()];
 
             let mut model = Model {
                 network_form_state: NetworkFormState::Editing {

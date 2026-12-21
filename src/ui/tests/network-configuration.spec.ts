@@ -593,23 +593,18 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await expect(page.locator('#overlay')).not.toBeVisible();
     });
 
-    test('DHCP kept with a typed IP left in the field: DNS change saves without the rollback dialog', async ({ page }) => {
-      await harness.setup(page, { ipv4: { addrs: [{ addr: 'localhost', dhcp: true, prefix_len: 24 }] } });
+    test('back to DHCP after static edits leaves the form unchanged', async ({ page }) => {
+      await harness.setup(page, { ipv4: { addrs: [{ addr: 'localhost', dhcp: true, prefix_len: 24 }], dns: ['8.8.8.8'] } });
 
-      // DNS first, so that the form stays dirty and the typed IP stays in the field
-      await page.getByRole('textbox', { name: 'DNS Servers' }).fill('1.1.1.1');
       await page.getByLabel('Static').click({ force: true });
+      await page.getByRole('textbox', { name: 'DNS Servers' }).fill('1.1.1.1');
       await page.getByRole('textbox', { name: /IP Address/i }).fill('192.168.1.150');
       await page.getByLabel('DHCP').click({ force: true });
-      await expect(page.getByRole('textbox', { name: /IP Address/i })).toHaveValue('192.168.1.150');
 
-      const request = page.waitForRequest(req => req.url().endsWith('/network') && req.method() === 'POST');
-      await harness.saveAndVerify(page);
-
-      expect((await request).postDataJSON().ipChanged).toBe(false);
-      await expect(page.getByText('Confirm Network Configuration Change')).not.toBeVisible();
-      await expect(page.locator('#overlay')).not.toBeVisible();
+      await expect(page.locator('.v-window-item--active [data-cy=network-apply-button]')).toBeDisabled();
+      await expect(page.getByText('You have unsaved changes')).not.toBeVisible();
       await expect(page.getByRole('textbox', { name: /IP Address/i })).toHaveValue('localhost');
+      await expect(page.getByRole('textbox', { name: 'DNS Servers' })).toHaveValue('8.8.8.8');
     });
 
     test('DNS and gateway change on the current adapter saves without the rollback dialog', async ({ page }) => {
@@ -972,6 +967,29 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await page.waitForTimeout(300);
       await expect(page.getByLabel('Static')).toBeChecked();
       await expect(gatewayField).toBeEditable();
+    });
+
+    test('DNS field readonly when DHCP enabled', async ({ page }) => {
+      await harness.setup(page, {
+        ipv4: {
+          addrs: [{ addr: '192.168.1.200', dhcp: false, prefix_len: 24 }],
+          dns: ['8.8.8.8'],
+          gateways: ['192.168.1.1'],
+        },
+      });
+
+      await expect(page.getByLabel('Static')).toBeChecked();
+      const dnsField = page.getByRole('textbox', { name: 'DNS Servers' });
+      await expect(dnsField).toBeEditable();
+
+      await page.getByLabel('DHCP').click({ force: true });
+      await expect(page.getByLabel('DHCP')).toBeChecked();
+      await expect(dnsField).not.toBeEditable();
+      await expect(dnsField).toHaveValue('8.8.8.8');
+
+      await page.getByLabel('Static').click({ force: true });
+      await expect(page.getByLabel('Static')).toBeChecked();
+      await expect(dnsField).toBeEditable();
     });
 
     test('subnet mask input validation and modification', async ({ page }) => {
