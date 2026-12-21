@@ -3,8 +3,8 @@ use crate::{
     services::{marker, settings::SettingsService},
 };
 use anyhow::{Context, Result};
-use ini::Ini;
-use log::{error, info};
+use ini::{EscapePolicy, Ini, ParseOption, Properties, SectionEntry, WriteOption};
+use log::{error, info, warn};
 pub use omnect_ui_core::types::{NetworkConfigRequest, SetNetworkConfigResponse};
 use serde::{Deserialize, Serialize};
 use serde_valid::Validate;
@@ -102,6 +102,22 @@ fn rollback_dir() -> PathBuf {
     let dir = std::env::temp_dir().join("omnect-ui-test").join("rollback");
     std::fs::create_dir_all(&dir).expect("failed to create rollback dir");
     dir
+}
+
+/// Container path of a network file that systemd-networkd uses on the host
+///
+/// Only the host directories that are mounted into the container can be read.
+fn container_network_file(host_file: &Path) -> Option<PathBuf> {
+    let file_name = host_file.file_name()?;
+    let dir = match host_file.parent()?.to_str()? {
+        "/etc/systemd/network" => network_dir(),
+        "/usr/lib/systemd/network" => crate::config::AppConfig::get()
+            .paths
+            .system_network_dir
+            .clone(),
+        _ => return None,
+    };
+    Some(dir.join(file_name))
 }
 
 fn rollback_timeout_secs() -> u64 {
@@ -530,7 +546,7 @@ impl NetworkConfigService {
         info!("apply network config");
 
         Self::ensure_no_pending_rollback(*Self::rollback_state())?;
-        Self::backup_current_network_config(service_client, &network.name).await?;
+        let base_file = Self::backup_current_network_config(service_client, &network.name).await?;
 
         let server_addr_changes =
             network.is_server_addr && (network.ip_changed || switching_to_dhcp);
@@ -540,6 +556,7 @@ impl NetworkConfigService {
         if let Err(e) = Self::activate_network_config(
             service_client,
             network,
+            base_file.as_deref(),
             with_rollback,
             server_addr_changes,
         )
@@ -567,6 +584,7 @@ impl NetworkConfigService {
     async fn activate_network_config<T>(
         service_client: &T,
         network: &NetworkConfigRequest,
+        base_file: Option<&Path>,
         with_rollback: bool,
         restart_server: bool,
     ) -> Result<()>
@@ -577,7 +595,7 @@ impl NetworkConfigService {
             Self::create_rollback(network)?;
         }
 
-        Self::write_network_config(network)?;
+        Self::write_network_config(network, base_file)?;
         service_client.reload_network().await?;
 
         // Always restart server when server IP changes (regardless of rollback)
@@ -592,8 +610,15 @@ impl NetworkConfigService {
     ///
     /// Without a config file of its own, the interface must be known to omnect-device-service,
     /// and a marker tells the rollback to remove the written file.
+    ///
+    /// # Returns
+    /// The config file that the new config is based on: the interface's own file, else the
+    /// file that systemd-networkd uses for it, if the container can read it
     #[allow(clippy::future_not_send)]
-    async fn backup_current_network_config<T>(service_client: &T, network_name: &str) -> Result<()>
+    async fn backup_current_network_config<T>(
+        service_client: &T,
+        network_name: &str,
+    ) -> Result<Option<PathBuf>>
     where
         T: DeviceServiceClient,
     {
@@ -607,77 +632,187 @@ impl NetworkConfigService {
         Self::remove_if_exists(&backup_file)?;
         Self::remove_if_exists(&no_config_marker)?;
 
-        if !Self::copy_if_exists(&config_file, &backup_file)? {
+        let base_file = if Self::copy_if_exists(&config_file, &backup_file)? {
+            Some(config_file)
+        } else {
             // `[Match] Name=` takes globs, so a name that is not an interface, e.g. `*`, could
             // match every interface.
             let status = service_client
                 .status()
                 .await
                 .context("failed to get device status")?;
-            anyhow::ensure!(
-                status
-                    .network_status
-                    .network_interfaces
-                    .iter()
-                    .any(|iface| iface.name == network_name),
-                "failed to find network interface {network_name}"
-            );
+            let iface = status
+                .network_status
+                .network_interfaces
+                .iter()
+                .find(|iface| iface.name == network_name)
+                .context(format!("failed to find network interface {network_name}"))?;
 
             info!("no backup: {network_name} has no config file of its own");
             fs::write(&no_config_marker, "")
                 .context(format!("failed to write {}", no_config_marker.display()))?;
-        }
+
+            let base_file = container_network_file(&iface.file);
+            if base_file.is_none() {
+                warn!(
+                    "cannot read {} of {network_name}: its options are not kept",
+                    iface.file.display()
+                );
+            }
+            base_file
+        };
 
         // A rollback after a power loss restores from the backup or the marker
         if no_config_marker.exists() {
-            Self::sync_file(&no_config_marker)
+            Self::sync_file(&no_config_marker)?;
         } else {
-            Self::sync_file(&backup_file)
+            Self::sync_file(&backup_file)?;
         }
+        Ok(base_file)
     }
 
     /// Write network configuration to systemd-networkd file
     ///
-    /// # Arguments
-    /// * `network` - Network configuration to write
-    ///
-    /// # Returns
-    /// Result indicating success or failure
-    fn write_network_config(network: &NetworkConfigRequest) -> Result<()> {
-        let mut ini = Ini::new();
-
-        ini.with_section(Some("Match".to_owned()))
-            .set("Name", &network.name);
-
-        let mut network_section = ini.with_section(Some("Network"));
-
-        if network.dhcp {
-            network_section.set("DHCP", "yes");
-        } else {
-            let ip = network.ip.as_ref().context("network ip missing")?;
-            let mask = network.netmask.context("network mask missing")?;
-
-            network_section.set("Address", format!("{ip}/{mask}"));
-
-            for gateway in &network.gateway {
-                network_section.add("Gateway", gateway.clone());
-            }
-
-            for dns in &network.dns {
-                network_section.add("DNS", dns.clone());
-            }
-        }
-
+    /// The config keeps the options of `base_file`. If it cannot be read, the config has only
+    /// the options that the UI sets.
+    fn write_network_config(
+        network: &NetworkConfigRequest,
+        base_file: Option<&Path>,
+    ) -> Result<()> {
+        let base = base_file.and_then(Self::read_network_file);
+        let ini = Self::build_network_config(base.as_ref(), network)?;
         let config_path = network_config_file!(&network.name);
 
         info!("write network config to {}: {ini:?}", config_path.display());
 
-        ini.write_to_file(&config_path).context(format!(
+        // The values are written as read; `build_network_config` rejects control characters
+        let opt = WriteOption {
+            escape_policy: EscapePolicy::Nothing,
+            ..WriteOption::default()
+        };
+        ini.write_to_file_opt(&config_path, opt).context(format!(
             "failed to write network config: {}",
             config_path.display()
         ))?;
 
         Ok(())
+    }
+
+    fn read_network_file(path: &Path) -> Option<Ini> {
+        fs::read_to_string(path)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| Self::parse_network_file(&text))
+            .inspect_err(|e| {
+                warn!(
+                    "failed to read {}: its options are not kept: {e:#}",
+                    path.display()
+                );
+            })
+            .ok()
+    }
+
+    fn parse_network_file(text: &str) -> Result<Ini> {
+        // systemd-networkd ignores leading white space, so an indented `#` starts a comment. The
+        // written config has no comments.
+        let lines: Vec<&str> = text
+            .strip_prefix('\u{feff}')
+            .unwrap_or(text)
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| !line.starts_with(['#', ';']))
+            .collect();
+        // rust-ini joins continued lines in another way than systemd-networkd
+        anyhow::ensure!(
+            !lines.iter().any(|line| line.trim_end().ends_with('\\')),
+            "continued lines are not supported"
+        );
+        let text: String = lines.iter().flat_map(|line| [*line, "\n"]).collect();
+        // Values stay as written: systemd-networkd parses quotes and escapes itself
+        let opt = ParseOption {
+            enabled_quote: false,
+            enabled_escape: false,
+            ..ParseOption::default()
+        };
+        let ini = Ini::load_from_str_opt(&text, opt)?;
+        // A broken line becomes part of the next key or of the section name
+        let names = ini.iter().flat_map(|(section, props)| {
+            section.into_iter().chain(props.iter().map(|(key, _)| key))
+        });
+        for name in names {
+            anyhow::ensure!(
+                !name.chars().any(char::is_control),
+                "invalid line: {name:?}"
+            );
+        }
+        Ok(ini)
+    }
+
+    /// Build the config of the interface from the options of `base`
+    ///
+    /// `[Match]` selects only the interface, and the UI's values replace the `[Network]` keys
+    /// that the UI sets. All other keys and sections stay.
+    fn build_network_config(base: Option<&Ini>, network: &NetworkConfigRequest) -> Result<Ini> {
+        const UI_KEYS: [&str; 4] = ["DHCP", "Address", "Gateway", "DNS"];
+
+        let mut ini = Ini::new();
+        ini.with_section(Some("Match"))
+            .set("Name", Self::ensure_single_line(&network.name)?);
+
+        // Keys before the first section are not valid, so the general section is left out
+        for (name, props) in base.into_iter().flat_map(Ini::iter) {
+            let Some(name) = name.filter(|name| *name != "Match") else {
+                continue;
+            };
+            // A section can occur more than once, e.g. `[Route]`
+            match ini.entry(Some(name.to_owned())) {
+                SectionEntry::Vacant(entry) => {
+                    entry.insert(props.clone());
+                }
+                SectionEntry::Occupied(mut entry) => entry.append(props.clone()),
+            }
+        }
+
+        for props in ini.section_all_mut(Some("Network")) {
+            for key in UI_KEYS {
+                props.remove_all(key).for_each(drop);
+            }
+        }
+
+        let network_section = ini
+            .entry(Some("Network".to_owned()))
+            .or_insert_with(Properties::default);
+
+        if network.dhcp {
+            network_section.append("DHCP", "yes");
+        } else {
+            let ip = network.ip.as_ref().context("network ip missing")?;
+            let mask = network.netmask.context("network mask missing")?;
+
+            network_section.append(
+                "Address",
+                format!("{}/{mask}", Self::ensure_single_line(ip)?),
+            );
+
+            for gateway in &network.gateway {
+                network_section.append("Gateway", Self::ensure_single_line(gateway)?);
+            }
+
+            for dns in &network.dns {
+                network_section.append("DNS", Self::ensure_single_line(dns)?);
+            }
+        }
+
+        Ok(ini)
+    }
+
+    /// A control character, e.g. a line break, would add keys to the config, and a backslash
+    /// at the end would join the next line to the value
+    fn ensure_single_line(value: &str) -> Result<&str> {
+        anyhow::ensure!(
+            !value.chars().any(|c| c.is_control() || c == '\\'),
+            "invalid network config value: {value:?}"
+        );
+        Ok(value)
     }
 
     /// Create a rollback entry for network configuration changes
@@ -815,95 +950,206 @@ pub(crate) mod tests {
         use super::*;
         use tempfile::TempDir;
 
-        #[test]
-        fn write_network_config_creates_valid_ini_for_dhcp() {
-            let temp_dir = TempDir::new().expect("failed to create temp dir");
-            let config = NetworkConfigRequest {
-                is_server_addr: false,
-                ip_changed: false,
-                name: "eth0".to_string(),
-                dhcp: true,
-                previous_ip: Some("192.168.1.100".to_string()),
-                ip: None,
-                netmask: None,
-                gateway: vec![],
-                dns: vec![],
-                enable_rollback: None,
-                switching_to_dhcp: true,
+        const WLAN: &str = "[Match]\nType=wlan\nKernelCommandLine=!nfsroot\n\n[Network]\nDHCP=yes\n\n[DHCP]\nRouteMetric=10\nClientIdentifier=mac\n";
+
+        fn request(name: &str, dhcp: bool) -> NetworkConfigRequest {
+            let base = if dhcp {
+                create_valid_dhcp_config()
+            } else {
+                create_valid_static_config()
             };
+            NetworkConfigRequest {
+                name: name.to_string(),
+                ..base
+            }
+        }
 
-            // Use the internal write function logic but with a temp path
-            let mut ini = Ini::new();
-            ini.with_section(Some("Match".to_owned()))
-                .set("Name", &config.name);
-            let mut network_section = ini.with_section(Some("Network"));
-            network_section.set("DHCP", "yes");
+        /// Writes the config of `network` based on `base` and returns the written file
+        fn write(network: &NetworkConfigRequest, base: Option<&str>) -> String {
+            let temp_dir = TempDir::new().expect("failed to create temp dir");
+            let base_file = temp_dir.path().join("80-base.network");
+            if let Some(base) = base {
+                fs::write(&base_file, base).expect("failed to write base");
+            }
+            fs::create_dir_all(network_dir()).expect("failed to create network dir");
 
-            let config_path = temp_dir.path().join("10-eth0.network");
-            ini.write_to_file(&config_path)
-                .expect("failed to write ini");
+            NetworkConfigService::write_network_config(network, Some(&base_file))
+                .expect("failed to write network config");
 
-            let contents = fs::read_to_string(&config_path).expect("failed to read ini");
-            assert!(contents.contains("[Match]"));
-            assert!(contents.contains("Name=eth0") || contents.contains("Name = eth0"));
-            assert!(contents.contains("[Network]"));
-            assert!(contents.contains("DHCP=yes") || contents.contains("DHCP = yes"));
+            let config_file = network_config_file!(&network.name);
+            let contents = fs::read_to_string(&config_file).expect("failed to read config");
+            fs::remove_file(&config_file).expect("failed to remove config");
+            contents
         }
 
         #[test]
-        fn write_network_config_creates_valid_ini_for_static() {
-            let temp_dir = TempDir::new().expect("failed to create temp dir");
-            let config = NetworkConfigRequest {
-                is_server_addr: false,
-                ip_changed: false,
-                name: "eth0".to_string(),
-                dhcp: false,
-                previous_ip: Some("192.168.1.100".to_string()),
-                ip: Some("192.168.1.101".to_string()),
-                netmask: Some(24),
-                gateway: vec!["192.168.1.1".to_string()],
-                dns: vec!["8.8.8.8".to_string(), "8.8.4.4".to_string()],
-                enable_rollback: None,
-                switching_to_dhcp: false,
-            };
-
-            // Replicate the write logic
-            let mut ini = Ini::new();
-            ini.with_section(Some("Match".to_owned()))
-                .set("Name", &config.name);
-            let mut network_section = ini.with_section(Some("Network"));
-
-            let ip = config.ip.as_ref().expect("ip required for static");
-            let mask = config.netmask.expect("mask required for static");
-            network_section.set("Address", format!("{ip}/{mask}"));
-
-            for gateway in &config.gateway {
-                network_section.add("Gateway", gateway.clone());
-            }
-
-            for dns in &config.dns {
-                network_section.add("DNS", dns.clone());
-            }
-
-            let config_path = temp_dir.path().join("10-eth0.network");
-            ini.write_to_file(&config_path)
-                .expect("failed to write ini");
-
-            // Verify the file contents
-            let contents = fs::read_to_string(&config_path).expect("failed to read ini");
-            assert!(contents.contains("[Match]"));
-            assert!(contents.contains("Name=eth0") || contents.contains("Name = eth0"));
-            assert!(contents.contains("[Network]"));
-            assert!(
-                contents.contains("Address=192.168.1.101/24")
-                    || contents.contains("Address = 192.168.1.101/24")
+        fn dhcp_without_base() {
+            assert_eq!(
+                write(&request("ini0", true), None),
+                "[Match]\nName=ini0\n\n[Network]\nDHCP=yes\n"
             );
-            assert!(
-                contents.contains("Gateway=192.168.1.1")
-                    || contents.contains("Gateway = 192.168.1.1")
+        }
+
+        #[test]
+        fn static_without_base() {
+            assert_eq!(
+                write(&request("ini1", false), None),
+                "[Match]\nName=ini1\n\n[Network]\nAddress=192.168.1.101/24\nGateway=192.168.1.1\nDNS=8.8.8.8\nDNS=8.8.4.4\n"
             );
-            assert!(contents.contains("DNS=8.8.8.8") || contents.contains("DNS = 8.8.8.8"));
-            assert!(contents.contains("DNS=8.8.4.4") || contents.contains("DNS = 8.8.4.4"));
+        }
+
+        #[test]
+        fn dhcp_keeps_options_of_base() {
+            assert_eq!(
+                write(&request("ini2", true), Some(WLAN)),
+                "[Match]\nName=ini2\n\n[Network]\nDHCP=yes\n\n[DHCP]\nRouteMetric=10\nClientIdentifier=mac\n"
+            );
+        }
+
+        #[test]
+        fn static_replaces_ui_keys_of_base() {
+            let base = "[Match]\nName=ini3\n\n[Network]\nDHCP=yes\nDNS=1.1.1.1\nLinkLocalAddressing=no\nGateway=10.0.0.1\n\n[DHCP]\nRouteMetric=10\n";
+
+            assert_eq!(
+                write(&request("ini3", false), Some(base)),
+                "[Match]\nName=ini3\n\n[Network]\nLinkLocalAddressing=no\nAddress=192.168.1.101/24\nGateway=192.168.1.1\nDNS=8.8.8.8\nDNS=8.8.4.4\n\n[DHCP]\nRouteMetric=10\n"
+            );
+        }
+
+        #[test]
+        fn keeps_repeated_sections_and_values_as_written() {
+            let base = "# comment\n[Network]\nDHCP=yes\nDNS=1.1.1.1\n\n[Route]\nGateway=10.0.0.1\nDestination=10.1.0.0/16\n\n[Network]\nDNS=1.0.0.1\nDomains=\"a b\" c\\d\n\n[Route]\nGateway=10.0.0.2\n";
+
+            assert_eq!(
+                write(&request("ini4", true), Some(base)),
+                "[Match]\nName=ini4\n\n[Network]\nDHCP=yes\n\n[Route]\nGateway=10.0.0.1\nDestination=10.1.0.0/16\n\n[Network]\nDomains=\"a b\" c\\d\n\n[Route]\nGateway=10.0.0.2\n"
+            );
+        }
+
+        #[test]
+        fn base_without_network_section_gets_one() {
+            assert_eq!(
+                write(
+                    &request("ini5", true),
+                    Some("[Match]\nType=ether\n\n[Link]\nMTUBytes=1400\n")
+                ),
+                "[Match]\nName=ini5\n\n[Link]\nMTUBytes=1400\n\n[Network]\nDHCP=yes\n"
+            );
+        }
+
+        #[test]
+        fn unparsable_base_is_left_out() {
+            assert_eq!(
+                write(&request("ini6", true), Some("[Network\nDHCP=yes\n")),
+                "[Match]\nName=ini6\n\n[Network]\nDHCP=yes\n"
+            );
+        }
+
+        #[test]
+        fn indented_comment_does_not_hide_ui_key() {
+            assert_eq!(
+                write(
+                    &request("ini8", false),
+                    Some("[Network]\n  # use DHCP\nDHCP=yes\n")
+                ),
+                "[Match]\nName=ini8\n\n[Network]\nAddress=192.168.1.101/24\nGateway=192.168.1.1\nDNS=8.8.8.8\nDNS=8.8.4.4\n"
+            );
+        }
+
+        #[test]
+        fn base_with_line_without_key_is_left_out() {
+            assert_eq!(
+                write(
+                    &request("ini9", false),
+                    Some("[Network]\nnote\nDHCP=yes\n\n[DHCP]\nRouteMetric=10\n")
+                ),
+                "[Match]\nName=ini9\n\n[Network]\nAddress=192.168.1.101/24\nGateway=192.168.1.1\nDNS=8.8.8.8\nDNS=8.8.4.4\n"
+            );
+        }
+
+        #[test]
+        fn base_with_byte_order_mark_is_read() {
+            assert_eq!(
+                write(&request("ini10", true), Some(&format!("\u{feff}{WLAN}"))),
+                "[Match]\nName=ini10\n\n[Network]\nDHCP=yes\n\n[DHCP]\nRouteMetric=10\nClientIdentifier=mac\n"
+            );
+        }
+
+        #[test]
+        fn comment_that_ends_in_backslash_is_ignored() {
+            assert_eq!(
+                write(
+                    &request("ini12", true),
+                    Some(&format!("# see C:\\\n{WLAN}"))
+                ),
+                "[Match]\nName=ini12\n\n[Network]\nDHCP=yes\n\n[DHCP]\nRouteMetric=10\nClientIdentifier=mac\n"
+            );
+        }
+
+        #[test]
+        fn base_with_broken_section_header_is_left_out() {
+            assert_eq!(
+                write(
+                    &request("ini13", true),
+                    Some("[Network]\nDHCP=yes\n[DHCP\nRouteMetric=10\n[Route]\nGateway=1.2.3.4\n")
+                ),
+                "[Match]\nName=ini13\n\n[Network]\nDHCP=yes\n"
+            );
+        }
+
+        #[test]
+        fn base_with_continued_line_is_left_out() {
+            for base in [
+                "[Network]\nNTP=a \\\n  b\n\n[DHCP]\nRouteMetric=10\n",
+                "[DHCP]\nRouteMetric=10\n\n[Network]\nDomains=example.com\\",
+            ] {
+                assert_eq!(
+                    write(&request("ini11", true), Some(base)),
+                    "[Match]\nName=ini11\n\n[Network]\nDHCP=yes\n",
+                    "{base:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn rejects_line_break_or_backslash_in_value() {
+            for dns in ["8.8.8.8\n[Network]", "8.8.8.8\\"] {
+                let network = NetworkConfigRequest {
+                    dns: vec![dns.to_string()],
+                    ..request("ini7", false)
+                };
+
+                assert!(
+                    NetworkConfigService::build_network_config(None, &network).is_err(),
+                    "{dns:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn maps_mounted_host_dirs() {
+            let system_dir = &crate::config::AppConfig::get().paths.system_network_dir;
+
+            for (host_file, expected) in [
+                (
+                    "/usr/lib/systemd/network/80-wlan.network",
+                    Some(system_dir.join("80-wlan.network")),
+                ),
+                ("/lib/systemd/network/80-wired.network", None),
+                (
+                    "/etc/systemd/network/20-eth0.network",
+                    Some(network_dir().join("20-eth0.network")),
+                ),
+                ("/run/systemd/network/10-eth0.network", None),
+                ("/usr/lib/systemd/network/sub/80-wlan.network", None),
+                ("", None),
+            ] {
+                assert_eq!(
+                    container_network_file(Path::new(host_file)),
+                    expected,
+                    "{host_file}"
+                );
+            }
         }
     }
 
@@ -1172,7 +1418,7 @@ pub(crate) mod tests {
         }
     }
 
-    mod restore_on_error {
+    pub(super) mod restore_on_error {
         use super::*;
         use crate::omnect_device_service_client::{MockDeviceServiceClient, Status};
         use mockall::Sequence;
@@ -1206,7 +1452,7 @@ pub(crate) mod tests {
         }
 
         /// Client whose reloads return `results` in this order, `true` meaning success
-        fn client_with_reloads(results: &[bool]) -> MockDeviceServiceClient {
+        pub(super) fn client_with_reloads(results: &[bool]) -> MockDeviceServiceClient {
             let mut client = MockDeviceServiceClient::new();
             let mut seq = Sequence::new();
             for (n, &ok) in results.iter().enumerate() {
@@ -1227,13 +1473,13 @@ pub(crate) mod tests {
             client
         }
 
-        /// Status that lists the interface `name`
-        fn status_with_interface(name: &str) -> Status {
+        /// Status that lists the interface `name` with its network file `file`
+        fn status_with_interface(name: &str, file: &str) -> Status {
             serde_json::from_value(serde_json::json!({
                 "NetworkStatus": {"network_status": [{
                     "online": true,
                     "ipv4": {"addrs": []},
-                    "file": "/lib/systemd/network/80-wired.network",
+                    "file": file,
                     "name": name,
                 }]},
                 "SystemInfo": {"fleet_id": null, "omnect_device_service_version": "0.46.1"},
@@ -1243,9 +1489,17 @@ pub(crate) mod tests {
         }
 
         fn expect_status_with_interface(client: &mut MockDeviceServiceClient, name: &str) {
-            let name = name.to_string();
+            expect_status_with_file(client, name, "/usr/lib/systemd/network/80-wired.network");
+        }
+
+        pub(super) fn expect_status_with_file(
+            client: &mut MockDeviceServiceClient,
+            name: &str,
+            file: &str,
+        ) {
+            let (name, file) = (name.to_string(), file.to_string());
             client.expect_status().returning(move || {
-                let status = status_with_interface(&name);
+                let status = status_with_interface(&name, &file);
                 Box::pin(async move { Ok(status) })
             });
         }
@@ -1585,6 +1839,90 @@ pub(crate) mod tests {
             NetworkConfigService::rollback_network_config("restore6").expect("rollback failed");
 
             assert_eq!(fs::read_to_string(&config_file).unwrap(), OLD_CONFIG);
+        }
+    }
+
+    mod base_config {
+        use super::*;
+        use restore_on_error::{client_with_reloads, expect_status_with_file};
+
+        const DHCP_OPTIONS: &str = "[DHCP]\nRouteMetric=10\nClientIdentifier=mac\n";
+
+        fn clean_files(name: &str) -> PathBuf {
+            fs::create_dir_all(network_dir()).expect("failed to create network dir");
+            for file in [network_backup_file!(name), network_no_config_marker!(name)] {
+                NetworkConfigService::remove_if_exists(&file).expect("failed to remove file");
+            }
+            let config_file = network_config_file!(name);
+            NetworkConfigService::remove_if_exists(&config_file).expect("failed to remove file");
+            config_file
+        }
+
+        fn dhcp_request(name: &str) -> NetworkConfigRequest {
+            NetworkConfigRequest {
+                name: name.to_string(),
+                ..create_valid_dhcp_config()
+            }
+        }
+
+        #[tokio::test]
+        async fn config_keeps_options_of_system_file_and_rollback_removes_it() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            let config_file = clean_files("base0");
+            let system_dir = &crate::config::AppConfig::get().paths.system_network_dir;
+            fs::create_dir_all(system_dir).expect("failed to create system network dir");
+            fs::write(
+                system_dir.join("80-base0.network"),
+                format!("[Match]\nType=wlan\n\n[Network]\nDHCP=yes\n\n{DHCP_OPTIONS}"),
+            )
+            .expect("failed to write system config");
+            let mut client = client_with_reloads(&[true]);
+            expect_status_with_file(
+                &mut client,
+                "base0",
+                "/usr/lib/systemd/network/80-base0.network",
+            );
+
+            NetworkConfigService::set_network_config(&client, &dhcp_request("base0"))
+                .await
+                .expect("set network config failed");
+
+            assert_eq!(
+                fs::read_to_string(&config_file).unwrap(),
+                format!("[Match]\nName=base0\n\n[Network]\nDHCP=yes\n\n{DHCP_OPTIONS}")
+            );
+            NetworkConfigService::rollback_network_config("base0").expect("rollback failed");
+            assert!(!config_file.exists());
+        }
+
+        #[tokio::test]
+        async fn config_keeps_options_of_own_file_and_failed_reload_restores_it() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            let config_file = clean_files("base1");
+            let own_config =
+                format!("[Match]\nName=base1\n\n[Network]\nAddress=10.0.0.2/24\n\n{DHCP_OPTIONS}");
+            fs::write(&config_file, &own_config).expect("failed to write config");
+
+            NetworkConfigService::set_network_config(
+                &client_with_reloads(&[true]),
+                &dhcp_request("base1"),
+            )
+            .await
+            .expect("set network config failed");
+
+            assert_eq!(
+                fs::read_to_string(&config_file).unwrap(),
+                format!("[Match]\nName=base1\n\n[Network]\nDHCP=yes\n\n{DHCP_OPTIONS}")
+            );
+
+            fs::write(&config_file, &own_config).expect("failed to write config");
+            let failing = client_with_reloads(&[false, true]);
+
+            let result =
+                NetworkConfigService::set_network_config(&failing, &dhcp_request("base1")).await;
+
+            assert!(result.is_err());
+            assert_eq!(fs::read_to_string(&config_file).unwrap(), own_config);
         }
     }
 
