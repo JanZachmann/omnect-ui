@@ -270,6 +270,37 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await expect(saveButton).not.toHaveClass(/v-btn--loading/);
     });
 
+    test('failed save on a non-current adapter ends the progress and shows the error once', async ({ page }) => {
+      const message = 'Failed to apply network configuration';
+      let releaseSave: () => void = () => {};
+      const saveHeld = new Promise<void>((resolve) => { releaseSave = resolve; });
+      await page.route('**/network', async (route) => {
+        if (route.request().method() === 'POST') {
+          await saveHeld;
+          await route.fulfill({ status: 500, contentType: 'text/plain', body: message });
+        } else {
+          await route.continue();
+        }
+      });
+
+      await harness.setup(page, [
+        { name: 'eth0', ipv4: { addrs: [{ addr: 'localhost', dhcp: false, prefix_len: 24 }] } },
+        { name: 'eth1', mac: '00:11:22:33:44:56', ipv4: { addrs: [{ addr: '192.168.1.101', dhcp: false, prefix_len: 24 }] } }
+      ], 'eth1');
+
+      const ipInput = page.getByRole('textbox', { name: /IP Address/i }).first();
+      await expect(ipInput).toHaveValue('192.168.1.101');
+      await ipInput.fill('192.168.1.102');
+      const saveButton = page.locator('.v-window-item--active [data-cy=network-apply-button]');
+      await saveButton.click();
+      await expect(saveButton).toHaveClass(/v-btn--loading/);
+
+      releaseSave();
+      await expect(page.getByText(message)).toHaveCount(1, { timeout: 5000 });
+      await expect(saveButton).not.toHaveClass(/v-btn--loading/);
+      await expect(saveButton).toBeEnabled();
+    });
+
     test('form fields not reset during editing (caret stability)', async ({ page }) => {
       await harness.setup(page, {
         ipv4: {

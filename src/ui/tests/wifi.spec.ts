@@ -760,4 +760,42 @@ test.describe('WiFi and Network Config Interaction', () => {
     // Config should apply independently of WiFi connecting state
     await expect(activeApplyButton(page)).toBeDisabled({ timeout: 10000 });
   });
+
+  test('failed WiFi forget does not end a running network config save', async ({ page }) => {
+    await setupMocks(page);
+    await page.unroute('**/wifi/networks');
+    await mockWifiSavedNetworks(page, savedNetworks);
+    await mockWifiForget(page, { status: 504, body: WCS_TIMEOUT_ERROR });
+    let releaseSave: () => void = () => {};
+    const saveHeld = new Promise<void>((resolve) => { releaseSave = resolve; });
+    await page.route('**/network', async (route) => {
+      if (route.request().method() === 'POST') {
+        await saveHeld;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ rollbackTimeoutSeconds: 90, uiPort: 5173, rollbackEnabled: false }),
+        });
+      } else {
+        await route.continue();
+      }
+    });
+    await loginAndNavigateWith(page, staticAdapters);
+
+    await page.getByRole('tab', { name: /wlan0/i }).click();
+    await expect(page.locator('[data-cy="wifi-saved-OldNetwork"]')).toBeVisible({ timeout: 10000 });
+    await activeIpField(page).fill('192.168.1.99');
+    await expect(activeApplyButton(page)).toBeEnabled({ timeout: 5000 });
+    await activeApplyButton(page).click();
+    await expect(activeApplyButton(page)).toHaveClass(/v-btn--loading/);
+
+    await page.locator('[data-cy="wifi-forget-OldNetwork"]').click();
+    await page.locator('[data-cy=wifi-forget-confirm-button]').click();
+    await expect(page.getByText(WCS_TIMEOUT_ERROR)).toBeVisible({ timeout: 10000 });
+    await expect(activeApplyButton(page)).toHaveClass(/v-btn--loading/);
+
+    releaseSave();
+    await expect(page.getByText('Network configuration updated')).toBeVisible({ timeout: 5000 });
+    await expect(activeApplyButton(page)).not.toHaveClass(/v-btn--loading/);
+  });
 });
