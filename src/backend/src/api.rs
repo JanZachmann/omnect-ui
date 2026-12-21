@@ -241,9 +241,8 @@ where
 
         let result = PasswordService::store_or_update_password(&body.password);
 
-        // Also on an error: the new hash can be in place when only its check failed
-        token_manager.rotate();
         if result.is_ok() {
+            token_manager.rotate();
             session.purge();
         }
 
