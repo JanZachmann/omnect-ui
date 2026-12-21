@@ -1,7 +1,15 @@
 import { Page } from '@playwright/test';
 import jwt from 'jsonwebtoken';
+import { resetWebsocket } from './websocket';
 
+/**
+ * Mock the app config. Every test calls this first, so it also clears the messages that
+ * the mock WebSocket server replays: a test that needs a replayed message publishes it
+ * after this call.
+ */
 export async function mockConfig(page: Page) {
+  await resetWebsocket();
+
   const config = {
     KEYCLOAK_URL: 'http://localhost:8080',
     REALM: 'omnect',

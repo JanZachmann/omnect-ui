@@ -65,9 +65,6 @@ test.use({ viewport: { width: 1440, height: 900 } });
 test.describe('Device Update Rollback', () => {
   test.beforeEach(async ({ page }) => {
     page.on('console', msg => console.log(`BROWSER CONSOLE: ${msg.type()} - ${msg.text()}`));
-    
-    // Reset WebSocket state from previous tests to prevent modals from appearing on login
-    await publishToWebsocket('UpdateValidationStatusV1', { status: 'NoUpdate' });
 
     await setupAndLogin(page, { updateValidationAcked: false });
 
@@ -290,11 +287,9 @@ test.describe('Device Update Rollback', () => {
 
     page.on('console', msg => console.log(`BROWSER CONSOLE: ${msg.type()} - ${msg.text()}`));
 
-    // Stage first rollback in WebSocket history so it replays immediately on subscription
-    await publishToWebsocket('UpdateValidationStatusV1', { status: 'Recovered' });
-
     // Login with updateValidationAcked: false — first rollback not yet acked
     await setupAndLogin(page, { updateValidationAcked: false });
+    await publishToWebsocket('UpdateValidationStatusV1', { status: 'Recovered' });
 
     // First rollback modal must appear
     const firstModal = page.getByText('Update Rolled Back');
