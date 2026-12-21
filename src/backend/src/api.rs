@@ -241,12 +241,18 @@ where
 
         let result = PasswordService::store_or_update_password(&body.password);
 
-        if result.is_ok() {
+        if Self::password_changed(&result, &body.current_password) {
             token_manager.rotate();
             session.purge();
         }
 
         handle_service_result(result, "update_password")
+    }
+
+    /// A failed store can leave the new hash in place, e.g. when only its read-back
+    /// check failed. Then the current password no longer works.
+    fn password_changed(store_result: &Result<()>, current_password: &str) -> bool {
+        store_result.is_ok() || PasswordService::validate_password(current_password).is_err()
     }
 
     pub async fn require_set_password() -> impl Responder {
@@ -751,6 +757,46 @@ mod tests {
             );
 
             assert_eq!(refresh_status(&app, &token).await, StatusCode::OK);
+        }
+
+        #[tokio::test]
+        #[expect(clippy::await_holding_lock)]
+        async fn failed_update_password_keeps_issued_tokens_if_nothing_changed() {
+            let _rollback_lock = ROLLBACK_FILE_LOCK.lock().await;
+            let _lock = PasswordService::lock_for_test();
+            PasswordService::store_or_update_password(PASSWORD).expect("failed to store password");
+            let app = create_service().await;
+            let (token, _) = login(&app).await;
+            // A directory at the temp path makes the store fail before the rename
+            let temp_path = AppConfig::get().paths.password_file.with_extension("tmp");
+            // Remove what an earlier, stopped run may have left
+            let _ = std::fs::remove_dir(&temp_path);
+            std::fs::create_dir(&temp_path).expect("failed to create dir at temp path");
+
+            let req = test::TestRequest::post()
+                .uri("/update-password")
+                .set_json(UpdatePasswordRequest {
+                    current_password: PASSWORD.to_string(),
+                    password: "new-password".to_string(),
+                })
+                .to_request();
+            let status = test::call_service(&app, req).await.status();
+            std::fs::remove_dir(&temp_path).expect("failed to remove dir at temp path");
+
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(refresh_status(&app, &token).await, StatusCode::OK);
+        }
+
+        #[tokio::test]
+        async fn failed_store_counts_as_change_if_current_password_no_longer_works() {
+            let _lock = PasswordService::lock_for_test();
+            PasswordService::store_or_update_password("new-password")
+                .expect("failed to store password");
+            let failed = Err(anyhow::anyhow!("failed to verify stored password"));
+
+            assert!(TestApi::password_changed(&failed, PASSWORD));
+            assert!(!TestApi::password_changed(&failed, "new-password"));
+            assert!(TestApi::password_changed(&Ok(()), "new-password"));
         }
     }
 }
