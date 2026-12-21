@@ -282,11 +282,21 @@ const errors = computed(() => {
                     </v-textarea>
                 </v-col>
                 <v-col cols="12" md="6">
-                    <v-textarea v-model="dns" label="DNS Servers" variant="outlined" rows="3" no-resize
-                        hint="Enter one DNS server per line"
+                    <v-textarea :readonly="isDHCP" v-model="dns" label="DNS Servers" :variant="managedVariant" rows="3" no-resize
+                        :class="{ 'managed-field': isDHCP }"
+                        :hint="isDHCP ? 'Automatically assigned by DHCP' : 'Enter one DNS server per line'"
                         persistent-hint
                         placeholder="None"
-                        append-inner-icon="mdi-content-copy" @click:append-inner="copy(dns)"></v-textarea>
+                        @click:append-inner="copy(dns)">
+                        <template #append-inner>
+                            <v-tooltip v-if="isDHCP" text="This field is managed by DHCP and cannot be manually edited." location="top">
+                                <template #activator="{ props: tooltipProps }">
+                                    <v-icon v-bind="tooltipProps" icon="mdi-lock-outline" size="small" class="managed-icon mr-1"></v-icon>
+                                </template>
+                            </v-tooltip>
+                            <v-icon icon="mdi-content-copy" size="small" @click.stop="copy(dns)" class="cursor-pointer"></v-icon>
+                        </template>
+                    </v-textarea>
                 </v-col>
             </v-row>
 
