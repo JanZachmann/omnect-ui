@@ -78,6 +78,8 @@ pub struct PathConfig {
     pub host_update_file: PathBuf,
     pub local_update_file: PathBuf,
     pub session_key_path: PathBuf,
+    /// Read-only container path of the host's `/lib/systemd/network`
+    pub system_network_dir: PathBuf,
 }
 
 #[derive(Clone, Debug)]
@@ -298,6 +300,14 @@ impl PathConfig {
         let local_update_file = data_dir.join("update.tar");
         let session_key_path = data_dir.join("session.key");
 
+        #[cfg(not(any(test, feature = "mock")))]
+        let system_network_dir = env::var("SYSTEM_NETWORK_DIR")
+            .unwrap_or_else(|_| "/system-network".to_string())
+            .into();
+
+        #[cfg(any(test, feature = "mock"))]
+        let system_network_dir = data_dir.join("system-network");
+
         Ok(Self {
             app_config_path,
             data_dir,
@@ -305,6 +315,7 @@ impl PathConfig {
             host_update_file,
             local_update_file,
             session_key_path,
+            system_network_dir,
         })
     }
 }
