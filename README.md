@@ -76,7 +76,7 @@ The first password can only be set after a login to omnect-portal (Keycloak-base
 | Algorithm | HS256 |
 | Expiry | 2 hours |
 | Clock-skew leeway | 15 minutes |
-| Signing key | 64-byte key from `OsRng`, stored at `/data/session.key` |
+| Signing key | Random key in memory, new on each start; replaced on logout and password change, which ends all issued tokens |
 
 ### Authorization
 
@@ -112,8 +112,8 @@ Both paths are under `/data`, which is the persistent, writable partition on omn
 - `GET /require-set-password` — indicates whether a password has been set
 - `POST /set-password` — set initial password (requires a validated portal token in the session)
 - `POST /token/validate` — validate a Keycloak OIDC token
-- `POST /update-password` — change the password (checks the current password)
-- `POST /logout` — end the session
+- `POST /update-password` — change the password (checks the current password) and end all session tokens
+- `POST /logout` — end the session; with a valid session or Bearer token it also ends all session tokens
 - `GET /api/settings` — read timeout settings
 - `GET /wifi/available` — indicates whether WiFi management is available
 
@@ -238,6 +238,8 @@ omnect UI protects device settings with authentication.
 - On first use no password exists: the UI needs a valid omnect-portal login (it redirects to the portal login if there is none), then shows a **Set Password** page
 - When the stored portal token has expired or is rejected, the UI starts the portal login again. If the token from a new portal login is rejected (missing role, tenant or fleet), the UI shows "You are not authorized." If the portal login itself fails, the UI shows the reason.
 - Passwords are hashed and stored on the device; the session is managed via JWT
+- A logout or a password change ends the sessions of all browsers
+- After the first password is set, the UI deletes the stored portal token
 
 ---
 
