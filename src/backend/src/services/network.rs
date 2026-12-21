@@ -106,14 +106,12 @@ fn rollback_dir() -> PathBuf {
 
 /// Container path of a network file that systemd-networkd uses on the host
 ///
-/// Only the host directories that are mounted into the container can be read. The mount of
-/// `/lib/systemd/network` is the same directory as `/usr/lib/systemd/network` on images with a
-/// merged `/usr`.
+/// Only the host directories that are mounted into the container can be read.
 fn container_network_file(host_file: &Path) -> Option<PathBuf> {
     let file_name = host_file.file_name()?;
     let dir = match host_file.parent()?.to_str()? {
         "/etc/systemd/network" => network_dir(),
-        "/usr/lib/systemd/network" | "/lib/systemd/network" => crate::config::AppConfig::get()
+        "/usr/lib/systemd/network" => crate::config::AppConfig::get()
             .paths
             .system_network_dir
             .clone(),
@@ -1137,10 +1135,7 @@ pub(crate) mod tests {
                     "/usr/lib/systemd/network/80-wlan.network",
                     Some(system_dir.join("80-wlan.network")),
                 ),
-                (
-                    "/lib/systemd/network/80-wired.network",
-                    Some(system_dir.join("80-wired.network")),
-                ),
+                ("/lib/systemd/network/80-wired.network", None),
                 (
                     "/etc/systemd/network/20-eth0.network",
                     Some(network_dir().join("20-eth0.network")),
@@ -1494,7 +1489,7 @@ pub(crate) mod tests {
         }
 
         fn expect_status_with_interface(client: &mut MockDeviceServiceClient, name: &str) {
-            expect_status_with_file(client, name, "/lib/systemd/network/80-wired.network");
+            expect_status_with_file(client, name, "/usr/lib/systemd/network/80-wired.network");
         }
 
         pub(super) fn expect_status_with_file(

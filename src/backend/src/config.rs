@@ -78,7 +78,7 @@ pub struct PathConfig {
     pub host_update_file: PathBuf,
     pub local_update_file: PathBuf,
     pub session_key_path: PathBuf,
-    /// Read-only container path of the host's `/lib/systemd/network`
+    /// Read-only container path of the host's `/usr/lib/systemd/network`
     pub system_network_dir: PathBuf,
 }
 
