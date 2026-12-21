@@ -255,15 +255,10 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await saveButton.click();
       await expect(saveButton).toHaveClass(/v-btn--loading/);
 
-      try {
-        // A payload that does not parse makes the Core report a background error
-        await publishToWebsocket('TimeoutsV1', {});
-        await expect(page.getByText(/Failed to parse Timeouts/)).toBeVisible({ timeout: 5000 });
-        await expect(saveButton).toHaveClass(/v-btn--loading/);
-      } finally {
-        // The mock server replays the last message of a channel to later tests
-        await publishToWebsocket('TimeoutsV1', { wait_online_timeout: { nanos: 0, secs: 300 } });
-      }
+      // A payload that does not parse makes the Core report a background error
+      await publishToWebsocket('TimeoutsV1', {});
+      await expect(page.getByText(/Failed to parse Timeouts/)).toBeVisible({ timeout: 5000 });
+      await expect(saveButton).toHaveClass(/v-btn--loading/);
 
       releaseSave();
       await expect(page.getByText('Network configuration updated')).toBeVisible({ timeout: 5000 });

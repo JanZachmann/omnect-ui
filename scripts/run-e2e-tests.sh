@@ -58,6 +58,10 @@ const server = Bun.serve({
       server.publish('broadcast', body);
       return new Response('OK');
     }
+    if (req.method === 'POST' && url.pathname === '/api/internal/reset') {
+      global.lastMessages = new Map();
+      return new Response('OK');
+    }
     if (url.pathname === '/ws') {
       const upgraded = server.upgrade(req);
       if (upgraded) return;

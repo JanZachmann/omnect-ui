@@ -17,7 +17,7 @@ interface SetupOptions {
  * The acked flags default to true so that the combined watchers in App.vue suppress
  * the factory reset and update validation modals in tests that don't exercise those
  * flows. Without this, Core defaults the fields to false which would override the
- * sessionStorage flags and show a modal when WebSocket replays a result from a prior test.
+ * sessionStorage flags and show a modal when the WebSocket delivers a result.
  */
 export async function mockHealthcheck(
   page: Page,
