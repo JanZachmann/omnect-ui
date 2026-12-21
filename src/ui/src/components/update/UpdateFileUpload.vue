@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import axios, { AxiosError } from "axios"
+import axios, { AxiosError, isAxiosError } from "axios"
 import { computed, ref, watch } from "vue"
 import { useCore } from "../../composables/useCore"
 import { useSnackbar } from "../../composables/useSnackbar"
 import router from "../../plugins/router"
-import { DeviceEventVariantUploadStarted, DeviceEventVariantUploadProgress, DeviceEventVariantUploadCompleted, DeviceEventVariantUploadFailed, EventVariantDevice } from "../../../../shared_types/generated/typescript/types/shared_types"
+import { AuthEventVariantSessionExpired, DeviceEventVariantUploadStarted, DeviceEventVariantUploadProgress, DeviceEventVariantUploadCompleted, DeviceEventVariantUploadFailed, EventVariantAuth, EventVariantDevice } from "../../../../shared_types/generated/typescript/types/shared_types"
 
 const { showError } = useSnackbar()
 const { viewModel, sendEvent } = useCore()
@@ -85,8 +85,6 @@ const uploadFile = async () => {
 			// Notify Core: Upload Completed
 			sendEvent(new EventVariantDevice(new DeviceEventVariantUploadCompleted(file.name)))
 			emit("fileUploaded", file.name)
-		} else if (res.status === 401) {
-			router.push("/login")
 		} else {
 			const errorMsg = `Uploading file failed: ${res.data}`
 			showError(errorMsg)
@@ -94,10 +92,14 @@ const uploadFile = async () => {
 			sendEvent(new EventVariantDevice(new DeviceEventVariantUploadFailed(errorMsg)))
 		}
 	} catch (err) {
-		const errorMsg = `Uploading file failed: ${err as AxiosError}`
-		showError(errorMsg)
-		// Notify Core: Upload Failed
-		sendEvent(new EventVariantDevice(new DeviceEventVariantUploadFailed(errorMsg)))
+		if (isAxiosError(err) && err.response?.status === 401) {
+			sendEvent(new EventVariantAuth(new AuthEventVariantSessionExpired()))
+		} else {
+			const errorMsg = `Uploading file failed: ${err as AxiosError}`
+			showError(errorMsg)
+			// Notify Core: Upload Failed
+			sendEvent(new EventVariantDevice(new DeviceEventVariantUploadFailed(errorMsg)))
+		}
 	}
 
 	formData.delete("file")

@@ -5,6 +5,8 @@
 
 use crux_http::{HttpError, Response};
 
+use crate::events::{AuthEvent, Event};
+
 /// Base URL for omnect-device API endpoints.
 ///
 /// NOTE: This is a prefix required because `crux_http` requires
@@ -152,6 +154,28 @@ pub fn process_json_response<T: serde::de::DeserializeOwned>(
     match result {
         Ok(mut response) => parse_json_response(action, &mut response),
         Err(e) => Err(map_http_error(action, &e)),
+    }
+}
+
+/// Shown when the backend rejects the token of the session
+pub const SESSION_EXPIRED_MESSAGE: &str = "Session expired. Please log in again.";
+
+/// Turns the result of a request that sends the session token into its response event.
+///
+/// A 401 means the backend no longer accepts the token. The response event then gets
+/// [`SESSION_EXPIRED_MESSAGE`] as its error, so its handler resets the state of the request
+/// as for any failure, and the event is wrapped to end the session afterwards.
+pub fn authenticated_response<T>(
+    result: crux_http::Result<Response<Vec<u8>>>,
+    process: impl FnOnce(crux_http::Result<Response<Vec<u8>>>) -> Result<T, String>,
+    to_event: impl FnOnce(Result<T, String>) -> Event,
+) -> Event {
+    if matches!(result, Err(HttpError::Http { code: 401, .. })) {
+        Event::Auth(AuthEvent::Unauthorized(Box::new(to_event(Err(
+            SESSION_EXPIRED_MESSAGE.to_string(),
+        )))))
+    } else {
+        to_event(process(result))
     }
 }
 

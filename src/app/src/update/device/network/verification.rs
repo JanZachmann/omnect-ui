@@ -1,12 +1,11 @@
 use crux_core::Command;
 
 use crate::{
-    Effect, TimeCmd,
+    Effect, TimeCmd, auth_post,
     events::{DeviceEvent, Event, UiEvent},
     http_get, http_get_silent,
     model::Model,
     types::{HealthcheckInfo, NetworkChangeState, OverlaySpinnerState},
-    unauth_post,
 };
 
 /// New IP poll interval
@@ -216,7 +215,7 @@ pub fn handle_ack_factory_reset_result(model: &mut Model) -> Command<Effect, Eve
         healthcheck.factory_reset_result_acked = true;
     }
 
-    unauth_post!(
+    auth_post!(
         Device,
         DeviceEvent,
         model,
@@ -233,7 +232,7 @@ pub fn handle_ack_update_validation(model: &mut Model) -> Command<Effect, Event>
         healthcheck.update_validation_acked = true;
     }
 
-    unauth_post!(
+    auth_post!(
         Device,
         DeviceEvent,
         model,
@@ -251,7 +250,7 @@ pub fn handle_ack_rollback(model: &mut Model) -> Command<Effect, Event> {
     }
 
     // Send POST request to backend to clear the marker file
-    unauth_post!(
+    auth_post!(
         Device,
         DeviceEvent,
         model,

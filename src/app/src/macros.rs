@@ -53,11 +53,6 @@ pub use crate::http_helpers::{
 ///
 /// # Patterns
 ///
-/// Pattern 0: Simple POST without body (status only)
-/// ```ignore
-/// unauth_post!(Device, DeviceEvent, model, "/ack-rollback", AckRollbackResponse, "Acknowledge rollback")
-/// ```
-///
 /// Pattern 1: POST with JSON body expecting JSON response
 /// ```ignore
 /// unauth_post!(Auth, AuthEvent, model, "/endpoint", Response, "Action",
@@ -89,23 +84,6 @@ pub use crate::http_helpers::{
 /// ```
 #[macro_export]
 macro_rules! unauth_post {
-    // Pattern 0: Simple POST without body (status only)
-    ($domain:ident, $domain_event:ident, $model:expr, $endpoint:expr, $response_event:ident, $action:expr) => {{
-        $model.start_loading();
-        let cmd = crux_core::Command::all([
-            crux_core::render::render(),
-            $crate::HttpCmd::post($crate::build_url($endpoint))
-                .build()
-                .then_send(|result| {
-                    let event_result = $crate::process_status_response($action, result);
-                    $crate::events::Event::$domain($crate::events::$domain_event::$response_event(
-                        event_result,
-                    ))
-                }),
-        ]);
-        cmd
-    }};
-
     // Pattern 1: POST with JSON body expecting JSON response
     ($domain:ident, $domain_event:ident, $model:expr, $endpoint:expr, $response_event:ident, $action:expr, body_json: $body:expr, expect_json: $response_type:ty) => {{
         $model.start_loading();
@@ -244,6 +222,7 @@ macro_rules! auth_post_basic {
 
 /// Macro for authenticated POST requests with standard error handling.
 /// Reduces boilerplate for POST requests that require authentication.
+/// A 401 ends the session, see [`authenticated_response`](crate::authenticated_response).
 ///
 /// NOTE: URLs are prefixed with `https://relative`.
 /// `crux_http` requires absolute URLs and rejects relative paths.
@@ -286,9 +265,14 @@ macro_rules! auth_post {
                     .header("Authorization", format!("Bearer {token}"))
                     .build()
                     .then_send(|result| {
-                        let event_result = $crate::process_status_response($action, result);
-                        $crate::events::Event::$domain(
-                            $crate::events::$domain_event::$response_event(event_result),
+                        $crate::authenticated_response(
+                            result,
+                            |result| $crate::process_status_response($action, result),
+                            |event_result| {
+                                $crate::events::Event::$domain(
+                                    $crate::events::$domain_event::$response_event(event_result),
+                                )
+                            },
                         )
                     }),
             ])
@@ -309,9 +293,14 @@ macro_rules! auth_post {
                 Ok(builder) => crux_core::Command::all([
                     crux_core::render::render(),
                     builder.build().then_send(|result| {
-                        let event_result = $crate::process_status_response($action, result);
-                        $crate::events::Event::$domain(
-                            $crate::events::$domain_event::$response_event(event_result),
+                        $crate::authenticated_response(
+                            result,
+                            |result| $crate::process_status_response($action, result),
+                            |event_result| {
+                                $crate::events::Event::$domain(
+                                    $crate::events::$domain_event::$response_event(event_result),
+                                )
+                            },
                         )
                     }),
                 ]),
@@ -334,9 +323,14 @@ macro_rules! auth_post {
                     .body_string($body)
                     .build()
                     .then_send(|result| {
-                        let event_result = $crate::process_status_response($action, result);
-                        $crate::events::Event::$domain(
-                            $crate::events::$domain_event::$response_event(event_result),
+                        $crate::authenticated_response(
+                            result,
+                            |result| $crate::process_status_response($action, result),
+                            |event_result| {
+                                $crate::events::Event::$domain(
+                                    $crate::events::$domain_event::$response_event(event_result),
+                                )
+                            },
                         )
                     }),
             ])
@@ -357,10 +351,16 @@ macro_rules! auth_post {
                 Ok(builder) => crux_core::Command::all([
                     crux_core::render::render(),
                     builder.build().then_send(|result| {
-                        let event_result: Result<$response_type, String> =
-                            $crate::process_json_response($action, result);
-                        $crate::events::Event::$domain(
-                            $crate::events::$domain_event::$response_event(event_result),
+                        $crate::authenticated_response(
+                            result,
+                            |result| {
+                                $crate::process_json_response::<$response_type>($action, result)
+                            },
+                            |event_result| {
+                                $crate::events::Event::$domain(
+                                    $crate::events::$domain_event::$response_event(event_result),
+                                )
+                            },
                         )
                     }),
                 ]),
@@ -383,10 +383,16 @@ macro_rules! auth_post {
                     .body_string($body)
                     .build()
                     .then_send(|result| {
-                        let event_result: Result<$response_type, String> =
-                            $crate::process_json_response($action, result);
-                        $crate::events::Event::$domain(
-                            $crate::events::$domain_event::$response_event(event_result),
+                        $crate::authenticated_response(
+                            result,
+                            |result| {
+                                $crate::process_json_response::<$response_type>($action, result)
+                            },
+                            |event_result| {
+                                $crate::events::Event::$domain(
+                                    $crate::events::$domain_event::$response_event(event_result),
+                                )
+                            },
                         )
                     }),
             ])
@@ -423,6 +429,7 @@ macro_rules! http_get {
 
 /// Macro for authenticated GET requests expecting JSON response.
 /// Does not set loading state — used for background polling and status checks.
+/// A 401 ends the session, see [`authenticated_response`](crate::authenticated_response).
 ///
 /// # Example
 /// ```ignore
@@ -437,11 +444,15 @@ macro_rules! auth_get {
                 .header("Authorization", format!("Bearer {token}"))
                 .build()
                 .then_send(|result| {
-                    let event_result: Result<$response_type, String> =
-                        $crate::process_json_response($action, result);
-                    $crate::events::Event::$domain($crate::events::$domain_event::$response_event(
-                        event_result,
-                    ))
+                    $crate::authenticated_response(
+                        result,
+                        |result| $crate::process_json_response::<$response_type>($action, result),
+                        |event_result| {
+                            $crate::events::Event::$domain(
+                                $crate::events::$domain_event::$response_event(event_result),
+                            )
+                        },
+                    )
                 })
         } else {
             $crate::handle_background_auth_error($model, $action)

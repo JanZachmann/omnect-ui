@@ -22,6 +22,8 @@ pub enum AuthEvent {
     },
     CheckRequiresPasswordSet,
     RestoreSession(String),
+    /// The backend rejected the session token: log out
+    SessionExpired,
     #[serde(skip)]
     LoginResponse(Result<AuthToken, String>),
     #[serde(skip)]
@@ -32,6 +34,9 @@ pub enum AuthEvent {
     UpdatePasswordResponse(Result<(), String>),
     #[serde(skip)]
     CheckRequiresPasswordSetResponse(Result<bool, String>),
+    /// Response event of a request whose session token the backend rejected
+    #[serde(skip)]
+    Unauthorized(Box<Event>),
 }
 
 /// Device operation events
@@ -242,6 +247,8 @@ impl fmt::Debug for AuthEvent {
             Self::Logout => write!(f, "Logout"),
             Self::CheckRequiresPasswordSet => write!(f, "CheckRequiresPasswordSet"),
             Self::RestoreSession(_) => write!(f, "RestoreSession(<redacted token>)"),
+            Self::SessionExpired => write!(f, "SessionExpired"),
+            Self::Unauthorized(event) => f.debug_tuple("Unauthorized").field(event).finish(),
             Self::LogoutResponse(r) => f.debug_tuple("LogoutResponse").field(r).finish(),
             Self::SetPasswordResponse(result) => match result {
                 Ok(_) => f

@@ -65,6 +65,34 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await expect(page).toHaveURL(/\/login/, { timeout: 15000 });
     });
 
+    test('apply rejected with 401 leads to the login page', async ({ page }) => {
+      await page.unroute('**/network');
+      await page.route('**/network', async (route) => {
+        if (route.request().method() === 'POST') {
+          await route.fulfill({ status: 401, body: 'Invalid credentials' });
+        } else {
+          await route.fallback();
+        }
+      });
+
+      await harness.setup(page, {
+        ipv4: {
+          addrs: [{ addr: 'localhost', dhcp: false, prefix_len: 24 }],
+          dns: ['8.8.8.8'],
+          gateways: ['192.168.1.1'],
+        },
+      });
+
+      await page.getByLabel('DHCP').click({ force: true });
+      await page.locator('.v-window-item--active [data-cy=network-apply-button]').click();
+      await expect(page.getByText('Confirm Network Configuration Change')).toBeVisible({ timeout: 5000 });
+      await page.locator('[data-cy=network-confirm-apply-button]').click();
+
+      await expect(page).toHaveURL(/\/login/, { timeout: 10000 });
+      await expect(page.getByText('Unsaved Changes')).not.toBeVisible();
+      await expect(page.getByText('Session expired. Please log in again.')).toHaveCount(1);
+    });
+
     test('DHCP rollback - automatic redirect to login after timeout', async ({ page }) => {
       const shortTimeoutSeconds = 3;
       await page.unroute('**/network');
@@ -468,7 +496,7 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await mockRollbackHealthcheck(page, { occurred: true });
       await page.route('**/ack-rollback', async (route) => {
         if (route.request().method() === 'POST') {
-          await route.fulfill({ status: 401, body: 'Invalid credentials' });
+          await route.fulfill({ status: 500, body: 'failed to remove the rollback marker' });
         }
       });
 
@@ -477,7 +505,7 @@ test.describe('Network Configuration - Comprehensive E2E Tests', () => {
       await expect(page.getByText('Network Settings Rolled Back')).toBeVisible();
 
       await page.getByRole('button', { name: /ok/i }).click();
-      await expect(page.getByText('Invalid credentials')).toBeVisible();
+      await expect(page.getByText('failed to remove the rollback marker')).toBeVisible();
       await expect(page.getByText('Network Settings Rolled Back')).not.toBeVisible();
 
       await openLoginPage(page);

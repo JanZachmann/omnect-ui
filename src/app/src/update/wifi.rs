@@ -180,6 +180,10 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                     return render();
                 }
                 *scan_poll += 1;
+                // Without a session the poll waits for the next login, up to its attempt limit
+                if model.auth_token.is_none() {
+                    return schedule_scan_poll();
+                }
                 Command::all([
                     auth_get!(
                         Wifi, WifiEvent, model,
@@ -342,6 +346,10 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                     return render();
                 }
                 *connect_poll += 1;
+                // Without a session the poll waits for the next login, up to its attempt limit
+                if model.auth_token.is_none() {
+                    return schedule_connect_poll();
+                }
                 Command::all([
                     auth_get!(
                         Wifi, WifiEvent, model,
@@ -835,24 +843,79 @@ mod tests {
             }
         }
 
+        fn has_http(cmd: &mut Command<Effect, Event>) -> bool {
+            cmd.effects().any(|e| matches!(e, Effect::Http(_)))
+        }
+
         #[test]
-        fn scan_poll_without_token_keeps_state_of_user_action() {
+        fn scan_poll_without_session_waits_silently() {
             let mut model = model_with_ready_state();
-            model.auth_token = None;
+            model.invalidate_session();
             model.start_loading();
             model.error_message = Some("user error".to_string());
             if let WifiState::Ready { scan_state, .. } = &mut model.wifi_state {
                 *scan_state = WifiScanState::Scanning;
             }
 
-            let _ = handle(WifiEvent::ScanPollTick, &mut model);
+            let mut cmd = handle(WifiEvent::ScanPollTick, &mut model);
 
+            assert!(!has_http(&mut cmd));
             assert!(model.is_loading);
             assert_eq!(model.error_message.as_deref(), Some("user error"));
-            assert_eq!(
-                model.background_error_message.as_deref(),
-                Some("WiFi scan results failed: Not authenticated")
+            assert!(model.background_error_message.is_none());
+            assert!(matches!(
+                model.wifi_state,
+                WifiState::Ready {
+                    scan_state: WifiScanState::Scanning,
+                    scan_poll_attempt: 1,
+                    ..
+                }
+            ));
+        }
+
+        #[test]
+        fn scan_poll_stops_after_its_own_401() {
+            let mut model = model_with_ready_state();
+            if let WifiState::Ready { scan_state, .. } = &mut model.wifi_state {
+                *scan_state = WifiScanState::Scanning;
+            }
+
+            let _ = crate::update::update(
+                Event::Auth(crate::events::AuthEvent::Unauthorized(Box::new(
+                    Event::Wifi(WifiEvent::ScanResultsResponse(Err(
+                        crate::SESSION_EXPIRED_MESSAGE.into(),
+                    ))),
+                ))),
+                &mut model,
             );
+            let mut cmd = handle(WifiEvent::ScanPollTick, &mut model);
+
+            cmd.expect_done();
+            assert!(model.background_error_message.is_none());
+        }
+
+        #[test]
+        fn connect_poll_goes_on_after_the_next_login() {
+            let mut model = model_with_ready_state();
+            if let WifiState::Ready { status, .. } = &mut model.wifi_state {
+                status.state = WifiConnectionState::Connecting;
+            }
+
+            let _ = crate::update::update(
+                Event::Auth(crate::events::AuthEvent::Unauthorized(Box::new(
+                    Event::Wifi(WifiEvent::StatusResponse(Err(
+                        crate::SESSION_EXPIRED_MESSAGE.into(),
+                    ))),
+                ))),
+                &mut model,
+            );
+            let mut cmd = handle(WifiEvent::ConnectPollTick, &mut model);
+            assert!(!has_http(&mut cmd));
+            assert!(model.background_error_message.is_none());
+
+            model.auth_token = Some("new-token".to_string());
+            let mut cmd = handle(WifiEvent::ConnectPollTick, &mut model);
+            assert!(has_http(&mut cmd));
         }
 
         #[test]

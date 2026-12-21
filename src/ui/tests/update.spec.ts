@@ -19,6 +19,22 @@ test.describe('Device Update', () => {
     await expect(page.getByText('Update Details', { exact: true })).toBeVisible();
   });
 
+  test('upload rejected with 401 leads to the login page', async ({ page }) => {
+    await page.route('**/update/file', (route) =>
+      route.fulfill({ status: 401, contentType: 'text/plain', body: 'Invalid credentials' }),
+    );
+
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'test-update.swu',
+      mimeType: 'application/x-tar',
+      buffer: Buffer.from('dummy content'),
+    });
+
+    await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible();
+    await expect(page.getByText('Session expired. Please log in again.')).toHaveCount(1);
+    await expect(page.getByText('Uploading firmware...')).toBeHidden();
+  });
+
   test('successfully uploads and installs firmware update', async ({ page }) => {
     // 1. Mock Upload
     let uploadCalled = false;

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { mockTokenRefresh } from './fixtures/mock-api';
+import { mockGetSettings, mockTokenRefresh } from './fixtures/mock-api';
 import { setupAndLogin } from './fixtures/test-setup';
 
 test.describe('Session restore on page refresh', () => {
@@ -23,5 +23,25 @@ test.describe('Session restore on page refresh', () => {
     await page.reload();
 
     await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible();
+  });
+});
+
+test.describe('Session expiry', () => {
+  test('an action rejected with 401 leads to the login page', async ({ page }) => {
+    await mockGetSettings(page);
+    await page.route('**/api/settings', async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.fulfill({ status: 401, contentType: 'text/plain', body: 'Invalid credentials' });
+      } else {
+        await route.fallback();
+      }
+    });
+    await setupAndLogin(page);
+
+    await page.locator('[data-cy="main-nav"]').getByText('Settings').click();
+    await page.getByRole('button', { name: 'Save' }).click();
+
+    await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible();
+    await expect(page.getByText('Session expired. Please log in again.')).toHaveCount(1);
   });
 });

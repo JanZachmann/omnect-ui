@@ -403,6 +403,21 @@ test.describe('WiFi Management', () => {
     await expect(page.getByText(WCS_TIMEOUT_ERROR)).toBeVisible({ timeout: 10000 });
   });
 
+  test('expired session during the scan poll leads to the login page', async ({ page }) => {
+    await setupMocks(page);
+    await mockWifiScanStart(page);
+    await page.route('**/wifi/scan/results', (route) =>
+      route.fulfill({ status: 401, contentType: 'text/plain', body: 'Invalid credentials' }),
+    );
+    await loginAndNavigateWith(page);
+
+    await page.getByRole('tab', { name: /wlan0/i }).click();
+    await page.locator('[data-cy=wifi-scan-button]').click();
+
+    await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('Session expired. Please log in again.')).toHaveCount(1);
+  });
+
   test('failed connect shows the error and ends loading', async ({ page }) => {
     await setupMocks(page);
     await mockSettings(page);
