@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use crux_core::Command;
 
 use crate::{
-    Effect, WebSocketCmd, WebSocketOutput,
+    Effect, HttpCmd, WebSocketCmd, WebSocketOutput, authenticated_response, build_url,
     events::{Event, WebSocketEvent},
     model::Model,
-    parse_ods_update,
+    parse_ods_update, process_status_response,
     types::{
         NetworkFormData, NetworkFormState,
         ods::{
@@ -14,27 +14,27 @@ use crate::{
             OdsUpdateValidationStatus,
         },
     },
-    update_field,
 };
 
 /// Handle WebSocket and WebSocket-related events
 pub fn handle(event: WebSocketEvent, model: &mut Model) -> Command<Effect, Event> {
     match event {
         WebSocketEvent::SubscribeToChannels => {
-            // Issue WebSocket effect (shell sends WebSocket data as events directly)
             WebSocketCmd::subscribe_all().build().then_send(|output| {
-                Event::WebSocket(match output {
-                    WebSocketOutput::Error { message } => WebSocketEvent::SubscribeFailed(message),
-                    _ => WebSocketEvent::Connected,
-                })
+                Event::WebSocket(WebSocketEvent::SubscribeResponse(match output {
+                    WebSocketOutput::Error { message } => Err(message),
+                    WebSocketOutput::Subscribed | WebSocketOutput::Unsubscribed => Ok(()),
+                }))
             })
         }
 
+        // The shell closes the socket without reporting it, so this close needs no session check
         WebSocketEvent::UnsubscribeFromChannels => {
-            // Issue WebSocket effect
-            WebSocketCmd::unsubscribe_all()
-                .build()
-                .then_send(|_| Event::WebSocket(WebSocketEvent::Disconnected))
+            model.is_connected = false;
+            Command::all([
+                crux_core::render::render(),
+                WebSocketCmd::unsubscribe_all().build().build(),
+            ])
         }
 
         WebSocketEvent::SystemInfoUpdated(json) => {
@@ -73,14 +73,60 @@ pub fn handle(event: WebSocketEvent, model: &mut Model) -> Command<Effect, Event
             parse_ods_update!(model, json, OdsTimeouts, timeouts, "Timeouts")
         }
 
-        WebSocketEvent::Connected => update_field!(model.is_connected, true),
-        WebSocketEvent::Disconnected => update_field!(model.is_connected, false),
-        WebSocketEvent::SubscribeFailed(message) => {
-            model.is_connected = false;
+        WebSocketEvent::Opened => {
+            model.is_connected = true;
+            if model.background_error_message.as_deref() == Some(CONNECTION_LOST_MESSAGE) {
+                model.background_error_message = None;
+            }
+            crux_core::render::render()
+        }
+        WebSocketEvent::Closed => handle_closed(model),
+        WebSocketEvent::SubscribeResponse(Err(message)) => {
             model.set_background_error(format!("Failed to subscribe to device updates: {message}"));
             crux_core::render::render()
         }
+        // Of the session check only a 401 matters, and `authenticated_response` turns it into
+        // `SessionExpired`
+        // `Closed` follows an error and does the work
+        WebSocketEvent::Error
+        | WebSocketEvent::SubscribeResponse(Ok(()))
+        | WebSocketEvent::SessionCheckResponse(_) => Command::done(),
     }
+}
+
+/// Shown while the socket of a session is closed and the shell connects again
+pub const CONNECTION_LOST_MESSAGE: &str =
+    "Connection to the device lost. Live updates resume when it is back.";
+
+/// A closed socket stops the live updates, and a refused upgrade looks the same as a lost
+/// network. The session check tells them apart: it is authenticated by the session cookie,
+/// as the upgrade of `/ws` is, so a 401 means the session ended.
+///
+/// Reboot, factory reset, update and network change close the socket on purpose and end
+/// the session in their own flow, so nothing is done while one of them runs.
+fn handle_closed(model: &mut Model) -> Command<Effect, Event> {
+    let was_connected = std::mem::replace(&mut model.is_connected, false);
+    let operation_running = model.device_operation_state.is_in_progress()
+        || model.network_change_state.is_in_progress();
+    if !model.is_authenticated || operation_running {
+        return crux_core::render::render();
+    }
+    // Set once per lost connection, so it does not come back after each failed attempt
+    if was_connected {
+        model.set_background_error(CONNECTION_LOST_MESSAGE.into());
+    }
+    Command::all([
+        crux_core::render::render(),
+        HttpCmd::get(build_url("/session"))
+            .build()
+            .then_send(|result| {
+                authenticated_response(
+                    result,
+                    |result| process_status_response("Session check", result),
+                    |result| Event::WebSocket(WebSocketEvent::SessionCheckResponse(result)),
+                )
+            }),
+    ])
 }
 
 /// When the form has no unsaved changes, re-initialize it from freshly updated adapter data.
@@ -149,21 +195,28 @@ mod tests {
         }
 
         #[test]
-        fn subscribe_success_sends_connected() {
+        fn subscribe_success_sends_ok() {
             assert_eq!(
-                subscribe_result(WebSocketOutput::Connected),
-                WebSocketEvent::Connected
+                subscribe_result(WebSocketOutput::Subscribed),
+                WebSocketEvent::SubscribeResponse(Ok(()))
             );
         }
 
         #[test]
-        fn subscribe_error_sends_subscribe_failed() {
+        fn subscribe_error_sends_error() {
             assert_eq!(
                 subscribe_result(WebSocketOutput::Error {
                     message: "boom".into()
                 }),
-                WebSocketEvent::SubscribeFailed("boom".into())
+                WebSocketEvent::SubscribeResponse(Err("boom".into()))
             );
+        }
+
+        #[test]
+        fn subscribe_does_not_change_connection_state() {
+            let mut model = Model::default();
+            let _ = handle(WebSocketEvent::SubscribeResponse(Ok(())), &mut model);
+            assert!(!model.is_connected);
         }
 
         #[test]
@@ -175,10 +228,13 @@ mod tests {
                 ..Default::default()
             };
 
-            let mut cmd = handle(WebSocketEvent::SubscribeFailed("boom".into()), &mut model);
+            let mut cmd = handle(
+                WebSocketEvent::SubscribeResponse(Err("boom".into())),
+                &mut model,
+            );
 
             cmd.expect_one_effect().expect_render();
-            assert!(!model.is_connected);
+            assert!(model.is_connected);
             assert!(model.is_loading);
             assert_eq!(model.error_message, Some("user error".into()));
             assert_eq!(
@@ -192,9 +248,284 @@ mod tests {
             let mut model = Model::default();
             let mut cmd = handle(WebSocketEvent::UnsubscribeFromChannels, &mut model);
 
-            cmd.expect_only_web_socket_with(|op| {
+            cmd.expect_render().expect_web_socket_with(|op| {
                 assert!(matches!(op, WebSocketOperation::UnsubscribeAll));
             });
+        }
+    }
+
+    mod connection {
+        use super::*;
+        use crate::{
+            SESSION_EXPIRED_MESSAGE,
+            events::AuthEvent,
+            types::{DeviceOperationState, NetworkChangeState},
+        };
+        use crux_http::protocol::{HttpResponse, HttpResult};
+
+        fn session_model() -> Model {
+            Model {
+                is_authenticated: true,
+                auth_token: Some("token".into()),
+                is_connected: true,
+                ..Default::default()
+            }
+        }
+
+        fn has_http(cmd: &mut Command<Effect, Event>) -> bool {
+            cmd.effects().any(|e| matches!(e, Effect::Http(_)))
+        }
+
+        #[test]
+        fn opened_sets_connected_and_clears_connection_lost_error() {
+            let mut model = Model {
+                background_error_message: Some(CONNECTION_LOST_MESSAGE.into()),
+                ..Default::default()
+            };
+
+            let mut cmd = handle(WebSocketEvent::Opened, &mut model);
+
+            cmd.expect_one_effect().expect_render();
+            assert!(model.is_connected);
+            assert_eq!(model.background_error_message, None);
+        }
+
+        #[test]
+        fn opened_keeps_other_background_error() {
+            let mut model = Model {
+                background_error_message: Some("Failed to parse OnlineStatus".into()),
+                ..Default::default()
+            };
+
+            let _ = handle(WebSocketEvent::Opened, &mut model);
+
+            assert_eq!(
+                model.background_error_message.as_deref(),
+                Some("Failed to parse OnlineStatus")
+            );
+        }
+
+        #[test]
+        fn error_then_closed_shows_error() {
+            let mut model = session_model();
+
+            let mut cmd = handle(WebSocketEvent::Error, &mut model);
+            cmd.expect_no_effects();
+            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+
+            assert!(!model.is_connected);
+            assert_eq!(
+                model.background_error_message.as_deref(),
+                Some(CONNECTION_LOST_MESSAGE)
+            );
+            assert!(has_http(&mut cmd));
+        }
+
+        #[test]
+        fn unsubscribe_clears_connected_without_session_check() {
+            let mut model = session_model();
+
+            let mut cmd = handle(WebSocketEvent::UnsubscribeFromChannels, &mut model);
+
+            assert!(!model.is_connected);
+            assert_eq!(model.background_error_message, None);
+            assert!(!has_http(&mut cmd));
+        }
+
+        #[test]
+        fn closed_after_finished_device_operation_checks_session() {
+            for state in [
+                DeviceOperationState::ReconnectionSuccessful {
+                    operation: "Reboot".into(),
+                },
+                DeviceOperationState::ReconnectionFailed {
+                    operation: "Reboot".into(),
+                    reason: "timeout".into(),
+                },
+            ] {
+                let mut model = Model {
+                    device_operation_state: state.clone(),
+                    ..session_model()
+                };
+
+                let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+
+                assert!(has_http(&mut cmd), "state {state:?}");
+            }
+        }
+
+        #[test]
+        fn closed_with_session_shows_error_and_checks_session() {
+            let mut model = Model {
+                is_loading: true,
+                error_message: Some("user error".into()),
+                ..session_model()
+            };
+
+            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+
+            assert!(!model.is_connected);
+            assert!(model.is_loading);
+            assert_eq!(model.error_message, Some("user error".into()));
+            assert_eq!(
+                model.background_error_message.as_deref(),
+                Some(CONNECTION_LOST_MESSAGE)
+            );
+            cmd.expect_render().expect_http_with(|op| {
+                assert_eq!(op.method, "GET");
+                assert!(op.url.ends_with("/session"), "url: {}", op.url);
+                // The check uses the session cookie, as the upgrade of /ws does
+                assert!(
+                    !op.headers
+                        .iter()
+                        .any(|h| h.name.eq_ignore_ascii_case("authorization"))
+                );
+            });
+        }
+
+        #[test]
+        fn failed_reconnect_does_not_show_error_again() {
+            let mut model = Model {
+                is_connected: false,
+                ..session_model()
+            };
+
+            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+
+            assert_eq!(model.background_error_message, None);
+            assert!(has_http(&mut cmd));
+        }
+
+        #[test]
+        fn closed_without_session_does_nothing_else() {
+            let mut model = Model {
+                is_connected: true,
+                ..Default::default()
+            };
+
+            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+
+            assert!(!model.is_connected);
+            assert_eq!(model.background_error_message, None);
+            assert!(!has_http(&mut cmd));
+        }
+
+        #[test]
+        fn closed_during_device_operation_is_ignored() {
+            let mut model = Model {
+                device_operation_state: DeviceOperationState::Rebooting,
+                ..session_model()
+            };
+
+            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+
+            assert!(!model.is_connected);
+            assert_eq!(model.background_error_message, None);
+            assert!(!has_http(&mut cmd));
+        }
+
+        #[test]
+        fn closed_during_network_change_is_ignored() {
+            for state in [
+                NetworkChangeState::ApplyingConfig {
+                    is_server_addr: true,
+                    ip_changed: true,
+                    new_ip: "192.168.0.2".into(),
+                    old_ip: "192.168.0.1".into(),
+                    switching_to_dhcp: false,
+                },
+                NetworkChangeState::WaitingForNewIp {
+                    new_ip: "192.168.0.2".into(),
+                    old_ip: "192.168.0.1".into(),
+                    attempt: 0,
+                    rollback_timeout_seconds: 90,
+                    ui_port: 1977,
+                    switching_to_dhcp: false,
+                },
+                NetworkChangeState::NewIpReachable {
+                    new_ip: "192.168.0.2".into(),
+                    ui_port: 1977,
+                },
+                NetworkChangeState::WaitingForOldIp {
+                    old_ip: "192.168.0.1".into(),
+                    ui_port: 1977,
+                    attempt: 0,
+                },
+            ] {
+                let mut model = Model {
+                    network_change_state: state.clone(),
+                    ..session_model()
+                };
+
+                let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+
+                assert!(!model.is_connected, "state {state:?}");
+                assert_eq!(model.background_error_message, None, "state {state:?}");
+                assert!(!has_http(&mut cmd), "state {state:?}");
+            }
+        }
+
+        #[test]
+        fn closed_after_network_change_timeout_checks_session() {
+            let mut model = Model {
+                network_change_state: NetworkChangeState::NewIpTimeout {
+                    new_ip: "192.168.0.2".into(),
+                    old_ip: "192.168.0.1".into(),
+                    ui_port: 1977,
+                    switching_to_dhcp: false,
+                },
+                ..session_model()
+            };
+
+            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+
+            assert!(has_http(&mut cmd));
+        }
+
+        fn session_check_event(status: u16) -> Event {
+            let mut model = session_model();
+            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+            let mut request = cmd
+                .effects()
+                .find_map(|e| match e {
+                    Effect::Http(request) => Some(request),
+                    _ => None,
+                })
+                .expect("session check request");
+            request
+                .resolve(HttpResult::Ok(HttpResponse::status(status).build()))
+                .expect("resolve session check");
+            cmd.events().next().expect("session check event")
+        }
+
+        #[test]
+        fn session_check_401_ends_session() {
+            let event = session_check_event(401);
+            let Event::Auth(AuthEvent::Unauthorized(_)) = &event else {
+                panic!("expected Unauthorized, got {event:?}");
+            };
+
+            let mut model = session_model();
+            let _ = crate::update::update(event, &mut model);
+            assert!(!model.is_authenticated);
+            assert_eq!(model.auth_token, None);
+            assert_eq!(
+                model.error_message.as_deref(),
+                Some(SESSION_EXPIRED_MESSAGE)
+            );
+        }
+
+        #[test]
+        fn session_check_success_keeps_session() {
+            let event = session_check_event(204);
+            assert_eq!(
+                event,
+                Event::WebSocket(WebSocketEvent::SessionCheckResponse(Ok(())))
+            );
+
+            let mut model = session_model();
+            let _ = crate::update::update(event, &mut model);
+            assert!(model.is_authenticated);
         }
     }
 

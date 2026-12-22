@@ -75,13 +75,7 @@ pub fn handle_reconnection_countdown_tick(model: &mut Model) -> Command<Effect, 
 /// Handle reconnection timeout - device didn't come back online
 pub fn handle_reconnection_timeout(model: &mut Model) -> Command<Effect, Event> {
     // Early return if not in a device operation state
-    if !matches!(
-        &model.device_operation_state,
-        DeviceOperationState::Rebooting
-            | DeviceOperationState::FactoryResetting
-            | DeviceOperationState::Updating
-            | DeviceOperationState::WaitingReconnection { .. }
-    ) {
+    if !model.device_operation_state.is_in_progress() {
         return crux_core::render::render();
     }
 

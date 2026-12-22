@@ -161,6 +161,11 @@ where
         HttpResponse::Ok().finish()
     }
 
+    /// Answers only when the session is valid; `AuthMw` rejects the request otherwise
+    pub async fn session() -> impl Responder {
+        HttpResponse::NoContent().finish()
+    }
+
     pub async fn version() -> impl Responder {
         HttpResponse::Ok().body(env!("CARGO_PKG_VERSION"))
     }
@@ -584,6 +589,7 @@ mod tests {
                             })
                             .wrap(AuthMw),
                     )
+                    .route("/session", web::get().to(TestApi::session).wrap(AuthMw))
                     .route("/logout", web::post().to(TestApi::logout))
                     .route("/update-password", web::post().to(TestApi::update_password))
                     .route("/set-password", web::post().to(TestApi::set_password)),
@@ -661,6 +667,37 @@ mod tests {
 
             assert_eq!(status, StatusCode::OK);
             assert_eq!(refresh_status(&app, &token).await, StatusCode::UNAUTHORIZED);
+        }
+
+        #[tokio::test]
+        #[expect(clippy::await_holding_lock)]
+        async fn session_check_fails_after_logout_elsewhere() {
+            let _rollback_lock = ROLLBACK_FILE_LOCK.lock().await;
+            let _lock = PasswordService::lock_for_test();
+            PasswordService::store_or_update_password(PASSWORD).expect("failed to store password");
+            let app = create_service().await;
+            let (_, cookie) = login(&app).await;
+            let (other_token, _) = login(&app).await;
+            let session_status = |cookie: Cookie<'static>| {
+                let req = test::TestRequest::get()
+                    .uri("/session")
+                    .cookie(cookie)
+                    .to_request();
+                test::call_service(&app, req)
+            };
+
+            assert_eq!(
+                session_status(cookie.clone()).await.status(),
+                StatusCode::NO_CONTENT
+            );
+            let req = test::TestRequest::post()
+                .insert_header(("Authorization", format!("Bearer {other_token}")));
+            assert_eq!(logout_status(&app, req).await, StatusCode::OK);
+
+            assert_eq!(
+                session_status(cookie).await.status(),
+                StatusCode::UNAUTHORIZED
+            );
         }
 
         #[tokio::test]

@@ -23,6 +23,18 @@ pub enum DeviceOperationState {
 }
 
 impl DeviceOperationState {
+    /// The operation runs and its reconnection has not ended yet
+    #[must_use]
+    pub const fn is_in_progress(&self) -> bool {
+        matches!(
+            self,
+            Self::Rebooting
+                | Self::FactoryResetting
+                | Self::Updating
+                | Self::WaitingReconnection { .. }
+        )
+    }
+
     #[must_use]
     pub fn operation_name(&self) -> String {
         match self {

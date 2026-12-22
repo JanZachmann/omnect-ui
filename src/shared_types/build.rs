@@ -35,6 +35,8 @@ fn main() -> Result<()> {
     typegen.register_type::<NetworkFormData>()?;
     typegen.register_type::<TimeoutSettings>()?;
     typegen.register_type::<omnect_ui_core::types::WebSocketChannel>()?;
+    typegen.register_type::<omnect_ui_core::WebSocketOperation>()?;
+    typegen.register_type::<omnect_ui_core::WebSocketOutput>()?;
 
     // Register WiFi types
     typegen.register_type::<WifiState>()?;

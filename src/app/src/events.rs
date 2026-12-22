@@ -110,10 +110,16 @@ pub enum WebSocketEvent {
     FactoryResetUpdated(String),
     UpdateValidationStatusUpdated(String),
     TimeoutsUpdated(String),
-    Connected,
-    Disconnected,
+    /// The socket is open
+    Opened,
+    /// The socket is closed, also when a connection attempt failed
+    Closed,
+    /// The socket reported an error; `Closed` follows
+    Error,
     #[serde(skip)]
-    SubscribeFailed(String),
+    SubscribeResponse(Result<(), String>),
+    #[serde(skip)]
+    SessionCheckResponse(Result<(), String>),
 }
 
 /// `WiFi` management events
