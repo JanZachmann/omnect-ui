@@ -116,7 +116,12 @@ impl PasswordService {
 
     /// Put back the password file as it was before a failed store
     fn restore(password_file: &Path, previous: Option<&[u8]>) -> Result<()> {
-        if std::fs::read(password_file).ok().as_deref() == previous {
+        let unchanged = match (std::fs::read(password_file), previous) {
+            (Ok(content), Some(previous)) => content == previous,
+            (Err(e), None) => e.kind() == std::io::ErrorKind::NotFound,
+            _ => false,
+        };
+        if unchanged {
             return Ok(());
         }
         match previous {
