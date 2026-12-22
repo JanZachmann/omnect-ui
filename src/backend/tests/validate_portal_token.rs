@@ -14,6 +14,14 @@ use omnect_ui::{
 async fn call_validate(
     api: Api<DeviceServiceClient, SingleSignOnProvider>,
 ) -> actix_web::dev::ServiceResponse {
+    call_validate_with_payload(api, "dummy").await
+}
+
+#[allow(clippy::future_not_send)]
+async fn call_validate_with_payload(
+    api: Api<DeviceServiceClient, SingleSignOnProvider>,
+    payload: impl Into<actix_web::web::Bytes>,
+) -> actix_web::dev::ServiceResponse {
     let app = test::init_service(App::new().app_data(web::Data::new(api)).route(
         "/validate",
         web::post().to(Api::<DeviceServiceClient, SingleSignOnProvider>::validate_portal_token),
@@ -22,7 +30,7 @@ async fn call_validate(
     let req = test::TestRequest::post()
         .uri("/validate")
         .insert_header(ContentType::plaintext())
-        .set_payload("dummy")
+        .set_payload(payload)
         .to_request();
     test::call_service(&app, req).await
 }
@@ -168,4 +176,18 @@ async fn validate_portal_token_fleet_id_unavailable_should_return_503() {
     );
     let body = test::read_body(resp).await;
     assert_eq!(body, "the fleet id of the device cannot be read".as_bytes());
+}
+
+#[tokio::test]
+async fn validate_portal_token_oversized_body_should_return_413() {
+    // Mocks without expectations panic if the handler runs.
+    let api = Api {
+        service_client: DeviceServiceClient::default(),
+        single_sign_on: SingleSignOnProvider::default(),
+    };
+    let resp = call_validate_with_payload(api, vec![b'a'; 300 * 1024]).await;
+    assert_eq!(
+        resp.status(),
+        actix_web::http::StatusCode::PAYLOAD_TOO_LARGE
+    );
 }
