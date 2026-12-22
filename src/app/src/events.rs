@@ -146,8 +146,9 @@ pub enum WifiEvent {
     ConnectResponse(Result<(), String>),
     #[serde(skip)]
     DisconnectResponse(Result<(), String>),
+    /// Carries the id of its request, see `Model::wifi_status_request_id`
     #[serde(skip)]
-    StatusResponse(Result<WifiStatusResponse, String>),
+    StatusResponse(u64, Result<WifiStatusResponse, String>),
     #[serde(skip)]
     SavedNetworksResponse(Result<WifiSavedNetworksResponse, String>),
     #[serde(skip)]
@@ -180,7 +181,9 @@ impl fmt::Debug for WifiEvent {
             Self::ScanResultsResponse(r) => f.debug_tuple("ScanResultsResponse").field(r).finish(),
             Self::ConnectResponse(r) => f.debug_tuple("ConnectResponse").field(r).finish(),
             Self::DisconnectResponse(r) => f.debug_tuple("DisconnectResponse").field(r).finish(),
-            Self::StatusResponse(r) => f.debug_tuple("StatusResponse").field(r).finish(),
+            Self::StatusResponse(id, r) => {
+                f.debug_tuple("StatusResponse").field(id).field(r).finish()
+            }
             Self::SavedNetworksResponse(r) => {
                 f.debug_tuple("SavedNetworksResponse").field(r).finish()
             }
