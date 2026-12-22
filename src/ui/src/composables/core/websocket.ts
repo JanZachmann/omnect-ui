@@ -8,7 +8,6 @@
 import { websocketInstance, wasmModule } from './state'
 import {
 	webSocketChannelToString,
-	WebSocketChannel,
 	WebSocketChannelVariantOnlineStatusV1,
 	WebSocketChannelVariantSystemInfoV1,
 	WebSocketChannelVariantTimeoutsV1,
@@ -24,17 +23,14 @@ import {
 	WebSocketEventVariantFactoryResetUpdated,
 	WebSocketEventVariantUpdateValidationStatusUpdated,
 	WebSocketEventVariantTimeoutsUpdated,
-	WebSocketOperationVariantSubscribe,
-	WebSocketOperationVariantUnsubscribe,
 	WebSocketOperationVariantSubscribeAll,
 	WebSocketOperationVariantUnsubscribeAll,
-	WebSocketOutputVariantConnected,
-	WebSocketOutputVariantDisconnected,
+	WebSocketOutputVariantSubscribed,
+	WebSocketOutputVariantUnsubscribed,
 	WebSocketOutputVariantError,
 	type Event,
 } from '../../../../shared_types/generated/typescript/types/shared_types'
 import { BincodeSerializer } from '../../../../shared_types/generated/typescript/bincode/mod'
-import { reportInternalError } from './errors'
 
 // Event sender callback - set by index.ts to avoid circular dependency
 let sendEventCallback: ((event: Event) => Promise<void>) | null = null
@@ -113,13 +109,12 @@ async function parseAndSendChannelEvent(channel: string, jsonData: string): Prom
 /**
  * Execute WebSocket operation
  *
- * Subscribes to all WebSocket channels and forwards messages as events to Core.
- * Uses the event-based architecture where WebSocket data is parsed and sent as
- * typed events (*Updated) rather than responses.
+ * SubscribeAll opens the socket and forwards the messages of all channels as typed
+ * events (*Updated) to the Core. The subscriptions stay when the socket connects again.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function executeWebSocketOperation(requestId: number, operation: any): Promise<void> {
-	const sendResponse = async (output: any) => {
+	const sendResponse = async (output: WebSocketOutputVariantSubscribed | WebSocketOutputVariantUnsubscribed | WebSocketOutputVariantError) => {
 		if (!wasmModule.value) return
 		const serializer = new BincodeSerializer()
 		output.serialize(serializer)
@@ -140,49 +135,29 @@ export async function executeWebSocketOperation(requestId: number, operation: an
 	]
 
 	if (operation instanceof WebSocketOperationVariantSubscribeAll) {
-		websocketInstance.initializeWebSocket()
-
-		let subscriptionsStarted = false
-		const performSubscriptions = async () => {
-			if (subscriptionsStarted) return
-			subscriptionsStarted = true
-
-			// The request is resolved once, outside the try, so a failure in the Core is not
-			// answered with a second response to the same request
-			let output: WebSocketOutputVariantConnected | WebSocketOutputVariantError
-			try {
-				for (const channel of allChannels) {
-					const channelName = webSocketChannelToString(channel)
-					await websocketInstance.subscribe((data: unknown) => {
-						const jsonData = JSON.stringify(data)
-						parseAndSendChannelEvent(channelName, jsonData)
-					}, channelName)
-				}
-				output = new WebSocketOutputVariantConnected()
-			} catch (error) {
-				const errorMessage = error instanceof Error ? error.message : String(error)
-				output = new WebSocketOutputVariantError(errorMessage)
+		// The request is resolved once, outside the try, so a failure in the Core is not
+		// answered with a second response to the same request
+		let output: WebSocketOutputVariantSubscribed | WebSocketOutputVariantError
+		try {
+			// A second SubscribeAll must not forward each message twice
+			websocketInstance.unsubscribeAll()
+			for (const channel of allChannels) {
+				const channelName = webSocketChannelToString(channel)
+				await websocketInstance.subscribe((data: unknown) => {
+					const jsonData = JSON.stringify(data)
+					parseAndSendChannelEvent(channelName, jsonData)
+				}, channelName)
 			}
-			await sendResponse(output)
+			websocketInstance.initializeWebSocket()
+			output = new WebSocketOutputVariantSubscribed()
+		} catch (error) {
+			const errorMessage = error instanceof Error ? error.message : String(error)
+			output = new WebSocketOutputVariantError(errorMessage)
 		}
-
-		websocketInstance.onConnected(() => {
-			performSubscriptions().catch((error) => reportInternalError('Failed to subscribe to channels', error))
-		})
-		await performSubscriptions()
-	} else if (operation instanceof WebSocketOperationVariantSubscribe) {
-		const channelName = webSocketChannelToString(operation.channel)
-		await websocketInstance.subscribe((data: unknown) => {
-			const jsonData = JSON.stringify(data)
-			parseAndSendChannelEvent(channelName, jsonData)
-		}, channelName)
-		// Shell-only response for individual subscribe
-	} else if (operation instanceof WebSocketOperationVariantUnsubscribe) {
-		const channelName = webSocketChannelToString(operation.channel)
-		websocketInstance.unsubscribe(channelName)
+		await sendResponse(output)
 	} else if (operation instanceof WebSocketOperationVariantUnsubscribeAll) {
 		websocketInstance.disconnect()
-		await sendResponse(new WebSocketOutputVariantDisconnected())
+		await sendResponse(new WebSocketOutputVariantUnsubscribed())
 	} else {
 		console.error(`[WebSocket] Unsupported operation`)
 		await sendResponse(new WebSocketOutputVariantError('Unsupported operation'))

@@ -20,12 +20,25 @@ useMessageWatchers({
 	suppressErrorToast: () => route.meta.inlineErrors === true
 })
 
-// Errors of background work go only to the toast, so they do not end the loading state of an action
+// Errors of background work go only to the toast, so they do not end the loading state of an action.
+// The Core reports a dropped socket as a background error. One watcher for both values, because
+// the error comes in the same update as the change of the connection state. Its toast is out
+// of date once the socket is open again.
+let connectionLostMessage: string | null = null
 watch(
-	() => viewModel.backgroundErrorMessage,
-	(message) => {
+	() => [viewModel.isConnected, viewModel.backgroundErrorMessage] as const,
+	([isConnected, message], [wasConnected]) => {
+		if (isConnected) {
+			if (!wasConnected && snackbarState.snackbar && snackbarState.msg === connectionLostMessage) {
+				snackbarState.snackbar = false
+			}
+			connectionLostMessage = null
+		}
 		if (message) {
 			showError(message)
+			if (wasConnected && !isConnected) {
+				connectionLostMessage = message
+			}
 			clearBackgroundError()
 		}
 	}

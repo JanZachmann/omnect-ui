@@ -372,6 +372,14 @@ pub enum NetworkChangeState {
     },
 }
 
+impl NetworkChangeState {
+    /// The change runs; `NewIpTimeout` is an end state that the user leaves by a reload
+    #[must_use]
+    pub const fn is_in_progress(&self) -> bool {
+        !matches!(self, Self::Idle | Self::NewIpTimeout { .. })
+    }
+}
+
 /// Response from backend when setting network configuration
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

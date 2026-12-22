@@ -70,6 +70,9 @@ import {
 	DeviceEventVariantAckUpdateValidation,
 	WebSocketEventVariantSubscribeToChannels,
 	WebSocketEventVariantUnsubscribeFromChannels,
+	WebSocketEventVariantOpened,
+	WebSocketEventVariantClosed,
+	WebSocketEventVariantError,
 	UiEventVariantClearError,
 	UiEventVariantClearBackgroundError,
 	UiEventVariantClearSuccess,
@@ -164,11 +167,18 @@ async function sendEventToCore(event: Event): Promise<void> {
 setWebSocketEventSender(sendEventToCore)
 setSyncEventSender(sendEventToCore)
 
-// When WebSocket connects, trigger a republish from ODS to sync initial state.
-// Since we use native WebSockets without history, this is essential for the first UI load.
-websocketInstance.onConnected(() => {
-	console.log('[useCore] WebSocket connected, triggering republish')
+// The Core owns the connection state; the shell reports each change of the socket.
+// On every open, also after a reconnect, ODS republishes its state, because the socket
+// has no history and the updates sent while it was closed are lost.
+websocketInstance.onOpened(() => {
+	sendEventToCore(new EventVariantWebSocket(new WebSocketEventVariantOpened()))
 	fetch('/republish', { method: 'POST' }).catch((e) => console.error('[useCore] Failed to trigger republish:', e))
+})
+websocketInstance.onClosed(() => {
+	sendEventToCore(new EventVariantWebSocket(new WebSocketEventVariantClosed()))
+})
+websocketInstance.onError(() => {
+	sendEventToCore(new EventVariantWebSocket(new WebSocketEventVariantError()))
 })
 
 // ============================================================================

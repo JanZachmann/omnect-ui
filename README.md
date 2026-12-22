@@ -120,6 +120,7 @@ Both paths are under `/data`, which is the persistent, writable partition on omn
 **Authentication required (session cookie, Bearer token, or Basic Auth):**
 
 - `GET /ws` — WebSocket
+- `GET /session` — 204 while the session is valid; the UI uses it to tell a refused WebSocket upgrade from a lost connection
 - `POST /token/login`, `GET /token/refresh` — issue / refresh session token
 - `POST /update/file`, `/update/load`, `/update/run` — firmware update
 - `POST /factory-reset`, `POST /reboot` — device control
@@ -173,7 +174,7 @@ To access the UI without security warnings, you must **import the device's root 
 
 ### Device Status Monitoring
 
-The device overview page displays a real-time snapshot of the device's health and identity. All data is pushed via WebSocket (healthcheck channel) so the UI updates automatically without polling.
+The device overview page displays a real-time snapshot of the device's health and identity. All data is pushed via WebSocket (healthcheck channel) so the UI updates automatically without polling. When the WebSocket connection drops, the UI shows an error and connects again; when the session has ended in the meantime, it goes to the login page.
 
 **Information displayed:**
 
