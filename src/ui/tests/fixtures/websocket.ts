@@ -37,3 +37,24 @@ export async function resetWebsocket() {
     throw new Error(`WebSocket reset failed: ${response.status()} ${response.statusText()}`);
   }
 }
+
+async function postToMockServer(path: string, data?: unknown) {
+  const context = await request.newContext({
+    ignoreHTTPSErrors: true,
+  });
+  const response = await context.post(`${MOCK_SERVER_URL}${path}`, { data });
+
+  if (!response.ok()) {
+    throw new Error(`WebSocket ${path} failed: ${response.status()} ${response.statusText()}`);
+  }
+}
+
+/** Close all open WebSocket connections, as a lost connection does. */
+export async function closeWebsockets() {
+  await postToMockServer('/close');
+}
+
+/** Make the mock server refuse (or accept again) the WebSocket upgrade, as the backend does for an ended session. */
+export async function refuseWebsocketUpgrade(refuse: boolean) {
+  await postToMockServer('/refuse', { refuse });
+}

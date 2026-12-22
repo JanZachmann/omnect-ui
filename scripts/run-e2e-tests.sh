@@ -35,6 +35,8 @@ echo "🚀 Starting Mock WebSocket server..."
 cat << 'EOF' > /tmp/mock-ws-server.mjs
 import fs from 'fs';
 
+const sockets = new Set();
+
 const server = Bun.serve({
   port: 8000,
   tls: {
@@ -60,9 +62,23 @@ const server = Bun.serve({
     }
     if (req.method === 'POST' && url.pathname === '/api/internal/reset') {
       global.lastMessages = new Map();
+      global.refuseUpgrade = false;
+      return new Response('OK');
+    }
+    // Drop all open sockets, as a lost connection does
+    if (req.method === 'POST' && url.pathname === '/api/internal/close') {
+      for (const ws of sockets) ws.close();
+      return new Response('OK');
+    }
+    // Refuse the upgrade, as the backend does for an ended session
+    if (req.method === 'POST' && url.pathname === '/api/internal/refuse') {
+      global.refuseUpgrade = (await req.json()).refuse;
       return new Response('OK');
     }
     if (url.pathname === '/ws') {
+      if (global.refuseUpgrade) {
+        return new Response('Invalid credentials', { status: 401 });
+      }
       const upgraded = server.upgrade(req);
       if (upgraded) return;
       return new Response('Upgrade failed', { status: 400 });
@@ -71,6 +87,7 @@ const server = Bun.serve({
   },
   websocket: {
     open(ws) {
+      sockets.add(ws);
       ws.subscribe('broadcast');
       if (global.lastMessages) {
         for (const msg of global.lastMessages.values()) {
@@ -79,7 +96,9 @@ const server = Bun.serve({
       }
     },
     message(ws, message) {},
-    close(ws) {},
+    close(ws) {
+      sockets.delete(ws);
+    },
   }
 });
 console.log('Mock WS server running on 8000');
@@ -140,6 +159,7 @@ echo "🏗️  Building frontend..."
 export VITE_RECONNECTION_POLL_INTERVAL_MS=500
 export VITE_NEW_IP_POLL_INTERVAL_MS=500
 export VITE_RECONNECTION_TIMEOUT_MS=2000
+export VITE_WS_RECONNECT_BASE_DELAY_MS=100
 
 if bun run build-preview > /tmp/vite-build.log 2>&1; then
     echo "✅ Frontend build complete!"

@@ -425,6 +425,10 @@ async fn run_server(
                     )
                     .route("/set-password", web::post().to(UiApi::set_password))
                     .route("/update-password", web::post().to(UiApi::update_password))
+                    .route(
+                        "/session",
+                        web::get().to(UiApi::session).wrap(middleware::AuthMw),
+                    )
                     .route("/version", web::get().to(UiApi::version))
                     .route("/logout", web::post().to(UiApi::logout))
                     .route("/healthcheck", web::get().to(UiApi::healthcheck))
