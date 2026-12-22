@@ -16,6 +16,8 @@ onMounted(async () => {
 		const result = await validatePortalToken()
 		if (result.status === "valid") {
 			router.replace("/set-password")
+		} else if (result.status === "passwordSet") {
+			router.replace("/login")
 		} else if (result.status === "unreachable") {
 			errorMsg.value = portalUnreachableMessage(result.reason)
 		} else {

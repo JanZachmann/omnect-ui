@@ -59,6 +59,7 @@ router.beforeEach(async (to) => {
 		// localStorage while the backend session is fresh — so Callback.vue is
 		// bypassed and the flag is never set.
 		const result = await validatePortalToken()
+		if (result.status === "passwordSet") return "/login"
 		if (result.status !== "valid") {
 			const { showError } = useSnackbar()
 			if (result.status === "unreachable") {
