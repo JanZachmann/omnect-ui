@@ -286,6 +286,13 @@ where
     ) -> impl Responder {
         debug!("validate_portal_token() called");
 
+        // A validated portal token only allows setting the first password.
+        // The endpoint needs no login, so it must not reach Keycloak or ODS
+        // once that is done.
+        if PasswordService::password_exists() {
+            return HttpResponse::Conflict().body("password already set");
+        }
+
         if let Err(e) = AuthorizationService::validate_token_and_claims(
             &api.single_sign_on,
             &api.service_client,
@@ -545,6 +552,35 @@ mod tests {
             "failed to set update validation acked marker: ",
         )
         .await;
+    }
+
+    #[tokio::test]
+    #[expect(clippy::await_holding_lock)]
+    async fn validate_portal_token_answers_early_when_password_exists() {
+        use actix_session::SessionExt;
+
+        let _lock = PasswordService::lock_for_test();
+        PasswordService::store_or_update_password("some-password")
+            .expect("failed to store password");
+        // Mocks without expectations panic on any call
+        let api = web::Data::new(TestApi {
+            service_client: MockDeviceServiceClient::new(),
+            single_sign_on: MockSingleSignOnProvider::new(),
+        });
+        let req = TestRequest::default().to_http_request();
+        let session = req.get_session();
+
+        let response = TestApi::validate_portal_token("token".to_string(), api, session.clone())
+            .await
+            .respond_to(&req);
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            session
+                .get::<bool>("portal_validated")
+                .expect("failed to read session"),
+            None
+        );
     }
 
     mod token_rotation {

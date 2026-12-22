@@ -1,6 +1,8 @@
 use actix_web::{App, http::header::ContentType, test, web};
 use omnect_ui::{
     api::Api,
+    auth::PasswordService,
+    config::AppConfig,
     keycloak_client::{TokenClaims, VerifyTokenError},
 };
 
@@ -18,10 +20,15 @@ async fn call_validate(
 }
 
 #[allow(clippy::future_not_send)]
+#[expect(clippy::await_holding_lock)]
 async fn call_validate_with_payload(
     api: Api<DeviceServiceClient, SingleSignOnProvider>,
     payload: impl Into<actix_web::web::Bytes>,
 ) -> actix_web::dev::ServiceResponse {
+    // The endpoint validates only while no password is set
+    let _lock = PasswordService::lock_for_test();
+    let _ = std::fs::remove_file(&AppConfig::get().paths.password_file);
+
     let app = test::init_service(App::new().app_data(web::Data::new(api)).route(
         "/validate",
         web::post().to(Api::<DeviceServiceClient, SingleSignOnProvider>::validate_portal_token),

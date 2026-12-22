@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import jwt from 'jsonwebtoken';
 import {
   mockConfig,
   mockLoginSuccess,
@@ -414,6 +415,74 @@ test.describe('Authentication', () => {
         'The portal login failed: No matching state found in storage'
       )).toBeVisible();
       await expect(page.getByText('Loading...')).not.toBeVisible();
+      expect(discoveryRequested).toBe(false);
+    });
+
+    test('goes to /login when the password was set during the portal login', async ({ page }) => {
+      // The guard sees no password, but it is set before the callback validates the token.
+      let passwordRequired = true;
+      await page.route('**/require-set-password', async (route) => {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: String(passwordRequired) });
+      });
+      await mockOidcDiscovery(page);
+      await page.route(`${KEYCLOAK_URL}/auth?*`, async (route) => {
+        const url = new URL(route.request().url());
+        const callback = new URL(url.searchParams.get('redirect_uri') ?? '');
+        callback.searchParams.set('code', 'test-code');
+        callback.searchParams.set('state', url.searchParams.get('state') ?? '');
+        passwordRequired = false;
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: `<script>location.replace(${JSON.stringify(callback.href)})</script>`,
+        });
+      });
+      await page.route(`${KEYCLOAK_URL}/token`, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'Access-Control-Allow-Origin': '*' },
+          body: JSON.stringify({
+            access_token: 'mock-access-token',
+            id_token: jwt.sign({ sub: 'mock-user-id' }, 'secret'),
+            token_type: 'Bearer',
+            expires_in: 3600,
+          }),
+        });
+      });
+      let validateCalls = 0;
+      await page.route('**/token/validate', async (route) => {
+        validateCalls++;
+        await route.fulfill({ status: 409, contentType: 'text/plain', body: 'password already set' });
+      });
+
+      await page.goto('/set-password');
+
+      await expect(page).toHaveURL(/\/login/);
+      await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible();
+      await expect(page.getByText(/not authorized|cannot be checked/)).not.toBeVisible();
+      expect(validateCalls).toBe(1);
+    });
+
+    test('goes to /login when the backend reports a set password during the guard check', async ({ page }) => {
+      await mockPortalAuth(page);
+      // The guard falls back to the token check when this request fails
+      await page.route('**/require-set-password', async (route) => {
+        await route.abort();
+      });
+      await page.route('**/token/validate', async (route) => {
+        await route.fulfill({ status: 409, contentType: 'text/plain', body: 'password already set' });
+      });
+      let discoveryRequested = false;
+      await page.route('**/.well-known/openid-configuration', async (route) => {
+        discoveryRequested = true;
+        await route.abort();
+      });
+
+      await page.goto('/set-password');
+
+      await expect(page).toHaveURL(/\/login/);
+      await expect(page.getByText(/cannot be checked/)).not.toBeVisible();
       expect(discoveryRequested).toBe(false);
     });
 

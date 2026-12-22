@@ -4,12 +4,14 @@ import { getUser, removeUser } from "./auth-service"
 export type PortalTokenResult =
 	| { status: "valid" }
 	| { status: "invalid" }
+	| { status: "passwordSet" }
 	| { status: "unreachable"; reason: string }
 
 /**
  * Validates the OIDC portal token against the backend.
  *
- * On success, the backend sets the `portal_validated` session flag.
+ * On success, the backend sets the `portal_validated` session flag. Once a
+ * password exists, the backend answers 409 and validates nothing.
  * Only a rejected token (401) clears the OIDC user from localStorage. Any other
  * failure keeps it, because a new portal login would not help.
  */
@@ -27,6 +29,9 @@ export async function validatePortalToken(): Promise<PortalTokenResult> {
 		if (res.status === 401) {
 			await removeUser()
 			return { status: "invalid" }
+		}
+		if (res.status === 409) {
+			return { status: "passwordSet" }
 		}
 		if (!res.ok) {
 			const body = await res.text().catch(() => "")
