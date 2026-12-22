@@ -53,94 +53,26 @@ pub use crate::http_helpers::{
 ///
 /// # Patterns
 ///
-/// Pattern 1: POST with JSON body expecting JSON response
-/// ```ignore
-/// unauth_post!(Auth, AuthEvent, model, "/endpoint", Response, "Action",
-///     body_json: &request,
-///     expect_json: ResponseType
-/// )
-/// ```
-///
-/// Pattern 2: POST with JSON body expecting status only
+/// Pattern 1: POST with JSON body, extract string response with map
 /// ```ignore
 /// unauth_post!(Auth, AuthEvent, model, "/set-password", SetPasswordResponse, "Set password",
-///     body_json: &request
-/// )
+///     body_json: &request,
+///     map: |token| AuthToken { token })
 /// ```
 ///
-/// Pattern 3: GET expecting JSON response
+/// Pattern 2: GET expecting JSON response
 /// ```ignore
 /// unauth_post!(Auth, AuthEvent, model, "/require-set-password", CheckRequiresPasswordSetResponse, "Check password",
 ///     method: get,
 ///     expect_json: bool
 /// )
 /// ```
-///
-/// Pattern 4: POST with JSON body, extract string response with map
-/// ```ignore
-/// unauth_post!(Auth, AuthEvent, model, "/set-password", SetPasswordResponse, "Set password",
-///     body_json: &request,
-///     map: |token| AuthToken { token })
-/// ```
 #[macro_export]
 macro_rules! unauth_post {
-    // Pattern 1: POST with JSON body expecting JSON response
-    ($domain:ident, $domain_event:ident, $model:expr, $endpoint:expr, $response_event:ident, $action:expr, body_json: $body:expr, expect_json: $response_type:ty) => {{
-        $model.start_loading();
-        match $crate::HttpCmd::post($crate::build_url($endpoint))
-            .header("Content-Type", "application/json")
-            .body_json($body)
-        {
-            Ok(builder) => crux_core::Command::all([
-                crux_core::render::render(),
-                builder.build().then_send(|result| {
-                    let event_result: Result<$response_type, String> = match result {
-                        Ok(mut response) => $crate::parse_json_response($action, &mut response),
-                        Err(e) => Err($crate::map_http_error($action, &e)),
-                    };
-                    $crate::events::Event::$domain($crate::events::$domain_event::$response_event(
-                        event_result,
-                    ))
-                }),
-            ]),
-            Err(e) => {
-                $model.set_error_and_render(format!("Failed to create {} request: {}", $action, e))
-            }
-        }
-    }};
-
-    // Pattern 2: POST with JSON body expecting status only
-    ($domain:ident, $domain_event:ident, $model:expr, $endpoint:expr, $response_event:ident, $action:expr, body_json: $body:expr) => {{
-        $model.start_loading();
-        match $crate::HttpCmd::post($crate::build_url($endpoint))
-            .header("Content-Type", "application/json")
-            .body_json($body)
-        {
-            Ok(builder) => crux_core::Command::all([
-                crux_core::render::render(),
-                builder.build().then_send(|result| {
-                    let event_result = match result {
-                        Ok(mut response) => $crate::check_response_status($action, &mut response),
-                        Err(e) => Err($crate::map_http_error($action, &e)),
-                    };
-                    $crate::events::Event::$domain($crate::events::$domain_event::$response_event(
-                        event_result,
-                    ))
-                }),
-            ]),
-            Err(e) => {
-                $model.set_error_and_render(format!("Failed to create {} request: {}", $action, e))
-            }
-        }
-    }};
-
-    // Pattern 4: POST with JSON body, extract string response with map
+    // Pattern 1: POST with JSON body, extract string response with map
     ($domain:ident, $domain_event:ident, $model:expr, $endpoint:expr, $response_event:ident, $action:expr, body_json: $body:expr, map: $mapper:expr) => {{
         $model.start_loading();
-        match $crate::HttpCmd::post($crate::build_url($endpoint))
-            .header("Content-Type", "application/json")
-            .body_json($body)
-        {
+        match $crate::HttpCmd::post($crate::build_url($endpoint)).body_json($body) {
             Ok(builder) => crux_core::Command::all([
                 crux_core::render::render(),
                 builder.build().then_send(|result| {
@@ -161,7 +93,7 @@ macro_rules! unauth_post {
         }
     }};
 
-    // Pattern 5: GET expecting JSON response
+    // Pattern 2: GET expecting JSON response
     ($domain:ident, $domain_event:ident, $model:expr, $endpoint:expr, $response_event:ident, $action:expr, method: get, expect_json: $response_type:ty) => {{
         $model.start_loading();
         crux_core::Command::all([
@@ -242,10 +174,19 @@ macro_rules! auth_post_basic {
 /// )
 /// ```
 ///
-/// Pattern 3: POST with string body
+/// Pattern 3: POST with JSON body expecting JSON response
 /// ```ignore
-/// auth_post!(model, "/api/device/network", SetNetworkConfigResponse, "Set network config",
-///     body_string: config
+/// auth_post!(model, "/update/load", LoadUpdateResponse, "Load update",
+///     body_json: &request,
+///     expect_json: UpdateManifest
+/// )
+/// ```
+///
+/// Pattern 4: POST with string body expecting JSON response, sent as `application/json`
+/// ```ignore
+/// auth_post!(model, "/network", SetNetworkConfigResponse, "Set network config",
+///     body_string: body,
+///     expect_json: SetNetworkConfigResponse
 /// )
 /// ```
 ///
@@ -287,7 +228,6 @@ macro_rules! auth_post {
         if let Some(token) = &$model.auth_token {
             match $crate::HttpCmd::post($crate::build_url($endpoint))
                 .header("Authorization", format!("Bearer {token}"))
-                .header("Content-Type", "application/json")
                 .body_json($body)
             {
                 Ok(builder) => crux_core::Command::all([
@@ -311,42 +251,12 @@ macro_rules! auth_post {
         }
     }};
 
-    // Pattern 3: POST with string body (no JSON response expected)
-    ($domain:ident, $domain_event:ident, $model:expr, $endpoint:expr, $response_event:ident, $action:expr, body_string: $body:expr) => {{
-        $model.start_loading();
-        if let Some(token) = &$model.auth_token {
-            crux_core::Command::all([
-                crux_core::render::render(),
-                $crate::HttpCmd::post($crate::build_url($endpoint))
-                    .header("Authorization", format!("Bearer {token}"))
-                    .body_string($body)
-                    // after the body: setting a body overwrites Content-Type with the body's mime type
-                    .header("Content-Type", "application/json")
-                    .build()
-                    .then_send(|result| {
-                        $crate::authenticated_response(
-                            result,
-                            |result| $crate::process_status_response($action, result),
-                            |event_result| {
-                                $crate::events::Event::$domain(
-                                    $crate::events::$domain_event::$response_event(event_result),
-                                )
-                            },
-                        )
-                    }),
-            ])
-        } else {
-            $crate::handle_auth_error($model, $action)
-        }
-    }};
-
-    // Pattern 4: POST with JSON body expecting JSON response
+    // Pattern 3: POST with JSON body expecting JSON response
     ($domain:ident, $domain_event:ident, $model:expr, $endpoint:expr, $response_event:ident, $action:expr, body_json: $body:expr, expect_json: $response_type:ty) => {{
         $model.start_loading();
         if let Some(token) = &$model.auth_token {
             match $crate::HttpCmd::post($crate::build_url($endpoint))
                 .header("Authorization", format!("Bearer {token}"))
-                .header("Content-Type", "application/json")
                 .body_json($body)
             {
                 Ok(builder) => crux_core::Command::all([
@@ -372,7 +282,7 @@ macro_rules! auth_post {
         }
     }};
 
-    // Pattern 5: POST with string body expecting JSON response
+    // Pattern 4: POST with string body expecting JSON response
     ($domain:ident, $domain_event:ident, $model:expr, $endpoint:expr, $response_event:ident, $action:expr, body_string: $body:expr, expect_json: $response_type:ty) => {{
         $model.start_loading();
         if let Some(token) = &$model.auth_token {
@@ -667,4 +577,66 @@ macro_rules! handle_response {
         }
         crux_core::render::render()
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use crux_core::Command;
+
+    use crate::{
+        Effect, EffectTestExt,
+        events::Event,
+        model::Model,
+        types::{AuthToken, UpdateManifest},
+    };
+
+    fn logged_in() -> Model {
+        Model {
+            auth_token: Some("token".into()),
+            ..Default::default()
+        }
+    }
+
+    fn assert_json_content_type(mut cmd: Command<Effect, Event>) {
+        cmd.expect_render().expect_http_with(|op| {
+            let content_type = op
+                .headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+                .map(|h| h.value.as_str());
+            assert_eq!(content_type, Some("application/json"));
+        });
+    }
+
+    #[test]
+    fn unauth_post_body_json_sends_json_content_type() {
+        let model = &mut Model::default();
+        let request = serde_json::json!({ "key": "value" });
+        assert_json_content_type(
+            unauth_post!(Auth, AuthEvent, model, "/set-password", SetPasswordResponse, "Set password",
+            body_json: &request,
+            map: |token| AuthToken { token }),
+        );
+    }
+
+    #[test]
+    fn auth_post_body_json_sends_json_content_type() {
+        let model = &mut logged_in();
+        let request = serde_json::json!({ "key": "value" });
+        assert_json_content_type(
+            auth_post!(Device, DeviceEvent, model, "/update/run", RunUpdateResponse, "Run update",
+            body_json: &request),
+        );
+    }
+
+    #[test]
+    fn auth_post_body_json_expect_json_sends_json_content_type() {
+        let model = &mut logged_in();
+        let request = serde_json::json!({ "key": "value" });
+        assert_json_content_type(
+            auth_post!(Device, DeviceEvent, model, "/update/load", LoadUpdateResponse, "Load update",
+            body_json: &request,
+            expect_json: UpdateManifest),
+        );
+    }
 }
