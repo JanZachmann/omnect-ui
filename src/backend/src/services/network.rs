@@ -68,6 +68,10 @@ static SERVER_RESTART_TX: std::sync::OnceLock<broadcast::Sender<()>> = std::sync
 // by this state, not by the clock.
 static ROLLBACK_STATE: Mutex<Option<RollbackState>> = Mutex::new(None);
 
+// Held during a network change: a second change would replace the backup of the first one.
+// Async, because it is held across the requests to omnect-device-service.
+static NETWORK_CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 // ============================================================================
 // Constants
 // ============================================================================
@@ -163,6 +167,21 @@ impl std::fmt::Display for PendingRollback {
 }
 
 impl std::error::Error for PendingRollback {}
+
+/// A network change was refused, because another one is running
+#[derive(Debug, PartialEq, Eq)]
+pub struct ChangeInProgress;
+
+impl std::fmt::Display for ChangeInProgress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Another network change is running. Try again when it is finished."
+        )
+    }
+}
+
+impl std::error::Error for ChangeInProgress {}
 
 // ============================================================================
 // Service
@@ -545,6 +564,9 @@ impl NetworkConfigService {
     {
         info!("apply network config");
 
+        let Ok(_change) = NETWORK_CHANGE.try_lock() else {
+            return Err(ChangeInProgress.into());
+        };
         Self::ensure_no_pending_rollback(*Self::rollback_state())?;
         let base_file = Self::backup_current_network_config(service_client, &network.name).await?;
 
@@ -1761,6 +1783,44 @@ pub(crate) mod tests {
                 &PendingRollback::Waiting,
             )
             .await;
+        }
+
+        #[tokio::test]
+        async fn change_while_other_change_runs_is_refused() {
+            let _lock = ROLLBACK_FILE_LOCK.lock().await;
+            let (config_file, backup_file) = clean_files("busy0");
+            fs::write(&config_file, OLD_CONFIG).expect("failed to write config");
+            let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+            let release = std::sync::Arc::new(tokio::sync::Notify::new());
+            let mut client = MockDeviceServiceClient::new();
+            let (entered_at_reload, release_at_reload) = (entered.clone(), release.clone());
+            client.expect_reload_network().times(1).returning(move || {
+                let (entered, release) = (entered_at_reload.clone(), release_at_reload.clone());
+                Box::pin(async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok(())
+                })
+            });
+
+            // The second change starts while the first one waits for its reload
+            let request = request("busy0");
+            let first = NetworkConfigService::set_network_config(&client, &request);
+            let second = async {
+                entered.notified().await;
+                let result = NetworkConfigService::set_network_config(
+                    &MockDeviceServiceClient::new(),
+                    &request,
+                )
+                .await;
+                release.notify_one();
+                result
+            };
+            let (first, second) = tokio::join!(first, second);
+
+            assert!(first.is_ok(), "{first:?}");
+            assert!(second.is_err_and(|e| e.downcast_ref() == Some(&ChangeInProgress)));
+            assert_eq!(fs::read_to_string(&backup_file).unwrap(), OLD_CONFIG);
         }
 
         #[test]
