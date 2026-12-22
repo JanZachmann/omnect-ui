@@ -21,7 +21,6 @@ use crate::{
     wifi_commissioning_client::WifiService,
 };
 use actix_http::HttpService;
-use actix_multipart::form::MultipartFormConfig;
 use actix_server::ServerHandle;
 use actix_service::map_config;
 use actix_session::{
@@ -45,8 +44,6 @@ use tokio::{
     sync::broadcast,
 };
 
-const UPLOAD_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
-const MULTIPART_CHUNK_SIZE_BYTES: usize = 512 * 1024;
 // Same as HttpServer's default.
 const CLIENT_DISCONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -347,13 +344,6 @@ async fn run_server(
     // Main HTTPS server — serves UI, API, and WebSocket routes
     let ui_app = move || {
         App::new()
-            .app_data(
-                MultipartFormConfig::default()
-                    .total_limit(UPLOAD_LIMIT_BYTES)
-                    .memory_limit(MULTIPART_CHUNK_SIZE_BYTES),
-            )
-            .app_data(web::PayloadConfig::new(UPLOAD_LIMIT_BYTES))
-            .app_data(web::JsonConfig::default().limit(UPLOAD_LIMIT_BYTES))
             .app_data(Data::new(token_manager.clone()))
             .app_data(ws_tx_data.clone())
             .app_data(Data::new(api.clone()))
