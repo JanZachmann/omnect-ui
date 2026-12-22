@@ -44,7 +44,6 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     sync::broadcast,
 };
-use uuid::Uuid;
 
 const UPLOAD_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
 const MULTIPART_CHUNK_SIZE_BYTES: usize = 512 * 1024;
@@ -323,7 +322,7 @@ async fn run_server(
         .context("failed to get port from publish url")?;
     let session_key = SessionKeyService::load_or_generate(&config.paths.session_key_path);
     // TokenManager generates the JWT tokens for the UI to use in API requests (via Bearer token or session).
-    let token_manager = TokenManager::new(&Uuid::new_v4().to_string());
+    let token_manager = TokenManager::random();
 
     let ws_tx_data = Data::new(ws_tx);
 
@@ -693,7 +692,7 @@ mod tests {
     async fn protected_routes_succeed_with_valid_bearer() {
         let app = create_route_auth_service().await;
         let token_manager = TokenManager::new(TOKEN_SECRET);
-        let token = token_manager.create_token().unwrap();
+        let token = token_manager.signing_key().create_token().unwrap();
 
         let protected = vec![("GET", "/ws"), ("POST", "/network"), ("POST", "/republish")];
 

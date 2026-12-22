@@ -135,6 +135,12 @@ test.describe('Authentication', () => {
     // SetPasswordResponse now authenticates directly (token in response body),
     // so useAuthNavigation redirects to dashboard immediately.
     await expect(page.getByText('Common Info')).toBeVisible({ timeout: 10000 });
+
+    // The Keycloak user is no longer needed once the password is set
+    const oidcKeys = await page.evaluate(() =>
+      Object.keys(window.localStorage).filter((key) => key.startsWith('oidc.user:')),
+    );
+    expect(oidcKeys).toEqual([]);
   });
 
   test('auto-authenticates after setting password via direct navigation', async ({ page }) => {
@@ -299,9 +305,10 @@ test.describe('Authentication', () => {
 
     await page.getByRole('button', { name: /set new password/i }).click();
 
-    // Verify success message and redirect to dashboard
+    // The password change ends the session, so the user logs in again
     await expect(page.getByText(/password updated successfully/i)).toBeVisible();
-    await expect(page.getByText('Common Info')).toBeVisible({ timeout: 10000 });
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByRole('button', { name: /log in/i })).toBeVisible();
   });
 
   test.describe('set-password route guard', () => {

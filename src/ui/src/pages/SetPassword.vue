@@ -27,6 +27,19 @@ watch(
 	{ flush: 'sync' }
 )
 
+// The Keycloak login is only needed to set the first password
+watch(
+	() => viewModel.isAuthenticated,
+	async (isAuthenticated) => {
+		if (!isAuthenticated) return
+		try {
+			await removeUser()
+		} catch (e) {
+			console.error("failed to remove the OIDC user:", e)
+		}
+	}
+)
+
 watch(errorMsg, (msg) => {
 	if (msg === PORTAL_AUTH_ERROR) {
 		// Backend session lost — clear stale OIDC user and re-authenticate
