@@ -34,7 +34,11 @@ use anyhow::Result;
 use futures_util::StreamExt;
 use log::{debug, error};
 pub use omnect_ui_core::types::{SetPasswordRequest, UpdatePasswordRequest};
+use serde_valid::Validate;
 use std::collections::HashMap;
+
+/// The only validation rule of the password requests is a minimum length of 1
+const EMPTY_PASSWORD_ERROR: &str = "password must not be empty";
 
 pub type StaticResources = HashMap<&'static str, static_files::Resource>;
 
@@ -205,6 +209,10 @@ where
     ) -> impl Responder {
         debug!("set_password() called");
 
+        if body.validate().is_err() {
+            return HttpResponse::BadRequest().body(EMPTY_PASSWORD_ERROR);
+        }
+
         if PasswordService::password_exists() {
             return HttpResponse::Found()
                 .append_header(("Location", "/login"))
@@ -234,6 +242,10 @@ where
     ) -> impl Responder {
         debug!("update_password() called");
 
+        if body.validate().is_err() {
+            return HttpResponse::BadRequest().body(EMPTY_PASSWORD_ERROR);
+        }
+
         if let Err(e) = PasswordService::validate_password(&body.current_password) {
             error!("validate_password failed: {e:#}");
             return HttpResponse::BadRequest().body("current password is not correct");
@@ -241,18 +253,12 @@ where
 
         let result = PasswordService::store_or_update_password(&body.password);
 
-        if Self::password_changed(&result, &body.current_password) {
+        if result.is_ok() {
             token_manager.rotate();
             session.purge();
         }
 
         handle_service_result(result, "update_password")
-    }
-
-    /// A failed store can leave the new hash in place, e.g. when only its read-back
-    /// check failed. Then the current password no longer works.
-    fn password_changed(store_result: &Result<()>, current_password: &str) -> bool {
-        store_result.is_ok() || PasswordService::validate_password(current_password).is_err()
     }
 
     pub async fn require_set_password() -> impl Responder {
@@ -573,7 +579,8 @@ mod tests {
                             .wrap(AuthMw),
                     )
                     .route("/logout", web::post().to(TestApi::logout))
-                    .route("/update-password", web::post().to(TestApi::update_password)),
+                    .route("/update-password", web::post().to(TestApi::update_password))
+                    .route("/set-password", web::post().to(TestApi::set_password)),
             )
             .await
         }
@@ -788,15 +795,49 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn failed_store_counts_as_change_if_current_password_no_longer_works() {
+        #[expect(clippy::await_holding_lock)]
+        async fn update_password_rejects_empty_password() {
+            let _rollback_lock = ROLLBACK_FILE_LOCK.lock().await;
             let _lock = PasswordService::lock_for_test();
-            PasswordService::store_or_update_password("new-password")
-                .expect("failed to store password");
-            let failed = Err(anyhow::anyhow!("failed to verify stored password"));
+            PasswordService::store_or_update_password(PASSWORD).expect("failed to store password");
+            let app = create_service().await;
+            let (token, _) = login(&app).await;
 
-            assert!(TestApi::password_changed(&failed, PASSWORD));
-            assert!(!TestApi::password_changed(&failed, "new-password"));
-            assert!(TestApi::password_changed(&Ok(()), "new-password"));
+            let req = test::TestRequest::post()
+                .uri("/update-password")
+                .set_json(UpdatePasswordRequest {
+                    current_password: PASSWORD.to_string(),
+                    password: String::new(),
+                })
+                .to_request();
+            assert_eq!(
+                test::call_service(&app, req).await.status(),
+                StatusCode::BAD_REQUEST
+            );
+
+            assert!(PasswordService::validate_password(PASSWORD).is_ok());
+            assert_eq!(refresh_status(&app, &token).await, StatusCode::OK);
+        }
+
+        #[tokio::test]
+        #[expect(clippy::await_holding_lock)]
+        async fn set_password_rejects_empty_password() {
+            let _lock = PasswordService::lock_for_test();
+            let _ = std::fs::remove_file(&AppConfig::get().paths.password_file);
+            let app = create_service().await;
+
+            let req = test::TestRequest::post()
+                .uri("/set-password")
+                .set_json(SetPasswordRequest {
+                    password: String::new(),
+                })
+                .to_request();
+            assert_eq!(
+                test::call_service(&app, req).await.status(),
+                StatusCode::BAD_REQUEST
+            );
+
+            assert!(!PasswordService::password_exists());
         }
     }
 }

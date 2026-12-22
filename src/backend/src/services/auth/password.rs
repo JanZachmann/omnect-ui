@@ -5,8 +5,8 @@
 use crate::config::AppConfig;
 use anyhow::{Context, Result, anyhow, ensure};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use log::debug;
-use std::{fs::File, io::Write};
+use log::{debug, error};
+use std::{fs::File, io::Write, path::Path};
 
 #[cfg(any(test, feature = "mock"))]
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -72,22 +72,33 @@ impl PasswordService {
             .context("failed to hash password")
     }
 
-    /// Atomically write a password hash to file and verify it can be read back.
-    ///
     /// Writes to a `.tmp` file first, then renames to replace the target atomically.
-    fn write_password_hash_atomic(
-        password_file: &std::path::Path,
-        hash: &str,
-        password: &str,
-    ) -> Result<()> {
+    fn write_atomic(password_file: &Path, content: &[u8]) -> Result<()> {
         let temp_path = password_file.with_extension("tmp");
         let mut file = File::create(&temp_path).context("failed to create temp password file")?;
-        file.write_all(hash.as_bytes())
+        file.write_all(content)
             .context("failed to write password file")?;
         file.sync_all().context("failed to sync password file")?;
-        std::fs::rename(&temp_path, password_file).context("failed to replace password file")?;
-        // Verify that the password can be read back and validated
+        std::fs::rename(&temp_path, password_file).context("failed to replace password file")
+    }
+
+    /// Atomically write a password hash to file and verify it can be read back.
+    fn write_password_hash_atomic(password_file: &Path, hash: &str, password: &str) -> Result<()> {
+        Self::write_atomic(password_file, hash.as_bytes())?;
         Self::validate_password(password).context("failed to verify stored password")
+    }
+
+    /// Put back the password file as it was before a failed store
+    fn restore(password_file: &Path, previous: Option<&[u8]>) -> Result<()> {
+        match previous {
+            Some(content) => Self::write_atomic(password_file, content),
+            None => match std::fs::remove_file(password_file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    Err(e).context("failed to remove password file")
+                }
+                _ => Ok(()),
+            },
+        }
     }
 
     /// Store or update a password
@@ -96,11 +107,18 @@ impl PasswordService {
     /// * `password` - The plaintext password to store
     ///
     /// # Returns
-    /// Result indicating success or failure
+    /// Result indicating success or failure. On an error the previous password
+    /// file is put back, so the previous password stays in effect. Only if that
+    /// also fails, which is logged, the state of the file is unknown.
     pub fn store_or_update_password(password: &str) -> Result<()> {
         debug!("store_or_update_password() called");
 
         let password_file = &AppConfig::get().paths.password_file;
+        let previous = match std::fs::read(password_file) {
+            Ok(content) => Some(content),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e).context("failed to read current password file"),
+        };
         let hash = Self::hash_password(password)?;
         let mut last_error = anyhow!("Unknown error");
 
@@ -115,6 +133,9 @@ impl PasswordService {
             }
         }
 
+        if let Err(e) = Self::restore(password_file, previous.as_deref()) {
+            error!("failed to restore the previous password file: {e:#}");
+        }
         Err(last_error).context("store_or_update_password failed after retries")
     }
 
@@ -174,5 +195,27 @@ mod tests {
         assert!(PasswordService::validate_password("wrong-password").is_err());
 
         let _ = std::fs::remove_file(password_file);
+    }
+
+    // An empty password is written but fails the read-back check
+    #[test]
+    fn test_failed_store_keeps_previous_password() {
+        let _lock = PasswordService::lock_for_test();
+        PasswordService::store_or_update_password("old-password").expect("should store password");
+
+        assert!(PasswordService::store_or_update_password("").is_err());
+
+        assert!(PasswordService::validate_password("old-password").is_ok());
+    }
+
+    #[test]
+    fn test_failed_first_store_leaves_no_password_file() {
+        let _lock = PasswordService::lock_for_test();
+        let password_file = &AppConfig::get().paths.password_file;
+        let _ = std::fs::remove_file(password_file);
+
+        assert!(PasswordService::store_or_update_password("").is_err());
+
+        assert!(!PasswordService::password_exists());
     }
 }
