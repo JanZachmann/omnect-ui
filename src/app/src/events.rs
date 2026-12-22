@@ -134,7 +134,7 @@ pub enum WifiEvent {
     },
     // Timer ticks (driven by Shell)
     ScanPollTick,
-    ConnectPollTick,
+    ConnectPollTick(u64),
     // Responses from HTTP effects
     #[serde(skip)]
     CheckAvailabilityResponse(Result<WifiAvailability, String>),
@@ -173,7 +173,7 @@ impl fmt::Debug for WifiEvent {
                 f.debug_struct("ForgetNetwork").field("ssid", ssid).finish()
             }
             Self::ScanPollTick => write!(f, "ScanPollTick"),
-            Self::ConnectPollTick => write!(f, "ConnectPollTick"),
+            Self::ConnectPollTick(id) => f.debug_tuple("ConnectPollTick").field(id).finish(),
             Self::CheckAvailabilityResponse(r) => {
                 f.debug_tuple("CheckAvailabilityResponse").field(r).finish()
             }

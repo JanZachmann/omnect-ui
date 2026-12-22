@@ -91,8 +91,8 @@ pub struct Model {
     // dropped. Kept outside `WifiState` so a new `Ready` state does not reset them.
     pub wifi_status_request_id: u64,
     pub wifi_status_applied_id: u64,
-    // A connect poll timer is pending, so no second poll loop is started
-    pub wifi_connect_poll_running: bool,
+    // Id of the current connect poll; a tick of an older poll is dropped
+    pub wifi_connect_poll_id: u64,
 }
 
 impl Model {

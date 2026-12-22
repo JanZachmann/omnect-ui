@@ -331,33 +331,35 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
             }
         }
 
-        WifiEvent::ConnectPollTick => {
+        WifiEvent::ConnectPollTick(poll_id) => {
             let WifiState::Ready {
                 status,
                 connect_poll_attempt,
                 ..
             } = &mut model.wifi_state
             else {
-                model.wifi_connect_poll_running = false;
                 return Command::done();
             };
-            if !matches!(status.state, WifiConnectionState::Connecting) {
-                model.wifi_connect_poll_running = false;
+            // A newer poll replaced this one
+            if poll_id != model.wifi_connect_poll_id
+                || !matches!(status.state, WifiConnectionState::Connecting)
+            {
                 return Command::done();
             }
             if *connect_poll_attempt >= CONNECT_POLL_MAX_ATTEMPTS {
                 status.state = WifiConnectionState::Failed("Connection timed out".to_string());
-                model.wifi_connect_poll_running = false;
+                // A late 'connecting' answer of this poll must not start it again
+                model.wifi_status_applied_id = model.wifi_status_request_id;
                 return render();
             }
             *connect_poll_attempt += 1;
             // Without a session the poll waits for the next login, up to its attempt limit
             if model.auth_token.is_none() {
-                return schedule_connect_poll();
+                return schedule_connect_poll(poll_id);
             }
             Command::all([
                 get_status(model, "WiFi connect status"),
-                schedule_connect_poll(),
+                schedule_connect_poll(poll_id),
             ])
         }
 
@@ -366,71 +368,70 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
             Command::done()
         }
 
-        WifiEvent::StatusResponse(id, result) => {
-            model.wifi_status_applied_id = id;
-            match result {
-                Ok(response) => {
-                    if let WifiState::Ready { status_error, .. } = &mut model.wifi_state {
-                        *status_error = None;
-                    }
-                    with_ready_state!(
-                        model,
-                        |_iface,
-                         status,
-                         _scan_state,
-                         _scan_results,
-                         _saved,
-                         _scan_poll,
-                         connect_poll| {
-                            let was_connecting =
-                                matches!(status.state, WifiConnectionState::Connecting);
-
-                            status.ssid = response.ssid;
-                            status.ip_address = response.ip_address;
-
-                            match response.state.as_str() {
-                                "connected" => {
-                                    status.state = WifiConnectionState::Connected;
-                                    if was_connecting {
-                                        // Auto-refresh saved networks after successful connect
-                                        return Command::all([
-                                            render(),
-                                            handle(WifiEvent::GetSavedNetworks, model),
-                                        ]);
-                                    }
-                                }
-                                "failed" if was_connecting => {
-                                    status.state = WifiConnectionState::Failed(
-                                        "Connection failed".to_string(),
-                                    );
-                                }
-                                "idle" if !was_connecting => {
-                                    status.state = WifiConnectionState::Idle;
-                                }
-                                // A connect runs that this page did not start, e.g. before a reload
-                                "connecting" if !was_connecting => {
-                                    status.state = WifiConnectionState::Connecting;
-                                    *connect_poll = 0;
-                                    return Command::all([render(), start_connect_poll(model)]);
-                                }
-                                _ => {}
-                            }
-                            render()
-                        }
-                    )
+        // Only a good answer counts as applied, so an older good answer that comes after a
+        // failed one still shows the status.
+        WifiEvent::StatusResponse(id, result) => match result {
+            Ok(response) => {
+                model.wifi_status_applied_id = id;
+                if let WifiState::Ready { status_error, .. } = &mut model.wifi_state {
+                    *status_error = None;
                 }
-                // The connection state stays as it is, so a connect poll goes on until its timeout.
-                Err(e) => {
-                    log::error!("WiFi status poll failed: {e}");
-                    if let WifiState::Ready { status_error, .. } = &mut model.wifi_state {
-                        *status_error = Some(e);
+                with_ready_state!(
+                    model,
+                    |_iface,
+                     status,
+                     _scan_state,
+                     _scan_results,
+                     _saved,
+                     _scan_poll,
+                     connect_poll| {
+                        let was_connecting =
+                            matches!(status.state, WifiConnectionState::Connecting);
+
+                        status.ssid = response.ssid;
+                        status.ip_address = response.ip_address;
+
+                        match response.state.as_str() {
+                            "connected" => {
+                                status.state = WifiConnectionState::Connected;
+                                if was_connecting {
+                                    // Auto-refresh saved networks after successful connect
+                                    return Command::all([
+                                        render(),
+                                        handle(WifiEvent::GetSavedNetworks, model),
+                                    ]);
+                                }
+                            }
+                            "failed" if was_connecting => {
+                                status.state =
+                                    WifiConnectionState::Failed("Connection failed".to_string());
+                            }
+                            "idle" if !was_connecting => {
+                                status.state = WifiConnectionState::Idle;
+                            }
+                            // A connect runs that this page did not start, e.g. before a reload
+                            "connecting" if !was_connecting => {
+                                status.state = WifiConnectionState::Connecting;
+                                *connect_poll = 0;
+                                return Command::all([render(), start_connect_poll(model)]);
+                            }
+                            _ => {}
+                        }
                         render()
-                    } else {
-                        Command::done()
                     }
+                )
+            }
+            // The connection state stays as it is, so a connect poll goes on until its timeout.
+            Err(e) => {
+                log::error!("WiFi status poll failed: {e}");
+                if let WifiState::Ready { status_error, .. } = &mut model.wifi_state {
+                    *status_error = Some(e);
+                    render()
+                } else {
+                    Command::done()
                 }
             }
-        }
+        },
 
         WifiEvent::Disconnect => {
             auth_post!(
@@ -554,20 +555,18 @@ fn get_status(model: &mut Model, action: &'static str) -> Command<Effect, Event>
     )
 }
 
+/// Starts a connect poll. A poll that is still running ends at its next tick.
 fn start_connect_poll(model: &mut Model) -> Command<Effect, Event> {
-    if model.wifi_connect_poll_running {
-        return Command::done();
-    }
-    model.wifi_connect_poll_running = true;
-    schedule_connect_poll()
+    model.wifi_connect_poll_id += 1;
+    schedule_connect_poll(model.wifi_connect_poll_id)
 }
 
-fn schedule_connect_poll() -> Command<Effect, Event> {
+fn schedule_connect_poll(poll_id: u64) -> Command<Effect, Event> {
     let (timer, handle) = TimeCmd::notify_after(std::time::Duration::from_millis(
         WIFI_CONNECT_POLL_INTERVAL_MS,
     ));
     std::mem::forget(handle);
-    timer.then_send(|_| Event::Wifi(WifiEvent::ConnectPollTick))
+    timer.then_send(move |_| Event::Wifi(WifiEvent::ConnectPollTick(poll_id)))
 }
 
 #[cfg(test)]
@@ -596,6 +595,14 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    fn has_http(cmd: &mut Command<Effect, Event>) -> bool {
+        cmd.effects().any(|e| matches!(e, Effect::Http(_)))
+    }
+
+    fn has_timer(cmd: &mut Command<Effect, Event>) -> bool {
+        cmd.effects().any(|e| matches!(e, Effect::Time(_)))
     }
 
     mod check_availability {
@@ -868,10 +875,6 @@ mod tests {
             }
         }
 
-        fn has_http(cmd: &mut Command<Effect, Event>) -> bool {
-            cmd.effects().any(|e| matches!(e, Effect::Http(_)))
-        }
-
         #[test]
         fn scan_poll_without_session_waits_silently() {
             let mut model = model_with_ready_state();
@@ -935,12 +938,18 @@ mod tests {
                 ))),
                 &mut model,
             );
-            let mut cmd = handle(WifiEvent::ConnectPollTick, &mut model);
+            let mut cmd = handle(
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                &mut model,
+            );
             assert!(!has_http(&mut cmd));
             assert!(model.background_error_message.is_none());
 
             model.auth_token = Some("new-token".to_string());
-            let mut cmd = handle(WifiEvent::ConnectPollTick, &mut model);
+            let mut cmd = handle(
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                &mut model,
+            );
             assert!(has_http(&mut cmd));
         }
 
@@ -1136,7 +1145,10 @@ mod tests {
                 status.state = WifiConnectionState::Connecting;
                 *connect_poll_attempt = CONNECT_POLL_MAX_ATTEMPTS;
             }
-            let _ = handle(WifiEvent::ConnectPollTick, &mut model);
+            let _ = handle(
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                &mut model,
+            );
 
             if let WifiState::Ready { status, .. } = &model.wifi_state {
                 assert!(matches!(
@@ -1250,7 +1262,10 @@ mod tests {
             );
 
             // polling goes on after the failed poll
-            let mut cmd = handle(WifiEvent::ConnectPollTick, &mut model);
+            let mut cmd = handle(
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                &mut model,
+            );
             cmd.expect_http_with(|op| {
                 assert_eq!(op.url, "https://relative/wifi/status");
             });
@@ -1280,10 +1295,6 @@ mod tests {
             *connect_poll_attempt
         }
 
-        fn has_timer(cmd: &mut Command<Effect, Event>) -> bool {
-            cmd.effects().any(|e| matches!(e, Effect::Time(_)))
-        }
-
         /// Starts a connect and sends two status polls, with the ids 1 and 2.
         fn connecting_with_two_polls() -> Model {
             let mut model = model_with_ready_state();
@@ -1295,8 +1306,14 @@ mod tests {
                 &mut model,
             );
             let _ = handle(WifiEvent::ConnectResponse(Ok(())), &mut model);
-            let _ = handle(WifiEvent::ConnectPollTick, &mut model);
-            let _ = handle(WifiEvent::ConnectPollTick, &mut model);
+            let _ = handle(
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                &mut model,
+            );
+            let _ = handle(
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                &mut model,
+            );
             assert_eq!(model.wifi_status_request_id, 2);
             model
         }
@@ -1394,34 +1411,63 @@ mod tests {
             assert_eq!(connection_state(&model), &WifiConnectionState::Connecting);
             assert_eq!(connect_poll_attempt(&model), 0);
 
-            let mut cmd = handle(WifiEvent::ConnectPollTick, &mut model);
+            let mut cmd = handle(
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                &mut model,
+            );
             cmd.expect_http_with(|op| {
                 assert_eq!(op.url, "https://relative/wifi/status");
             });
         }
 
         #[test]
-        fn connecting_answer_starts_no_second_poll() {
+        fn late_connecting_answer_after_timeout_is_dropped() {
             let mut model = connecting_with_two_polls();
-            // the pending tick of the running poll still has to come
+            if let WifiState::Ready {
+                connect_poll_attempt,
+                ..
+            } = &mut model.wifi_state
+            {
+                *connect_poll_attempt = CONNECT_POLL_MAX_ATTEMPTS;
+            }
             let _ = handle(
-                WifiEvent::StatusResponse(1, Ok(status_response("idle"))),
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
                 &mut model,
             );
-            if let WifiState::Ready { status, .. } = &mut model.wifi_state {
-                status.state = WifiConnectionState::Failed("Connection failed".to_string());
-            }
             let mut cmd = handle(
                 WifiEvent::StatusResponse(2, Ok(status_response("connecting"))),
                 &mut model,
             );
-            assert!(!has_timer(&mut cmd));
-            assert_eq!(connection_state(&model), &WifiConnectionState::Connecting);
+            cmd.expect_done();
+            assert!(matches!(
+                connection_state(&model),
+                WifiConnectionState::Failed(msg) if msg.contains("timed out")
+            ));
         }
 
         #[test]
-        fn connect_while_poll_runs_starts_no_second_poll() {
+        fn older_good_answer_after_failed_one_is_applied() {
+            let mut model = model_with_ready_state();
+            let _ = handle(WifiEvent::GetStatus, &mut model);
+            let _ = handle(WifiEvent::GetStatus, &mut model);
+            let _ = handle(
+                WifiEvent::StatusResponse(2, Err("WiFi status failed: 503".to_string())),
+                &mut model,
+            );
+            assert_eq!(status_error(&model), Some("WiFi status failed: 503"));
+
+            let _ = handle(
+                WifiEvent::StatusResponse(1, Ok(status_response("connected"))),
+                &mut model,
+            );
+            assert_eq!(status_error(&model), None);
+            assert_eq!(connection_state(&model), &WifiConnectionState::Connected);
+        }
+
+        #[test]
+        fn new_connect_poll_ends_the_running_one() {
             let mut model = connecting_with_two_polls();
+            let old_poll = model.wifi_connect_poll_id;
             let _ = handle(
                 WifiEvent::Connect {
                     ssid: "Other".to_string(),
@@ -1430,32 +1476,35 @@ mod tests {
                 &mut model,
             );
             let mut cmd = handle(WifiEvent::ConnectResponse(Ok(())), &mut model);
-            assert!(!has_timer(&mut cmd));
+            assert!(has_timer(&mut cmd));
             assert_eq!(connect_poll_attempt(&model), 0);
+
+            let mut cmd = handle(WifiEvent::ConnectPollTick(old_poll), &mut model);
+            cmd.expect_done();
+            let mut cmd = handle(
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                &mut model,
+            );
+            assert!(has_http(&mut cmd));
         }
 
         #[test]
-        fn ended_poll_can_be_started_again() {
+        fn connecting_answer_replaces_the_running_poll() {
             let mut model = connecting_with_two_polls();
-            let _ = handle(
-                WifiEvent::StatusResponse(2, Ok(status_response("connected"))),
-                &mut model,
-            );
-            let mut cmd = handle(WifiEvent::ConnectPollTick, &mut model);
-            cmd.expect_done();
-            assert!(!model.wifi_connect_poll_running);
-
-            let _ = handle(WifiEvent::GetStatus, &mut model);
-            let _ = handle(
-                WifiEvent::StatusResponse(3, Ok(status_response("idle"))),
-                &mut model,
-            );
-            let _ = handle(WifiEvent::GetStatus, &mut model);
+            let old_poll = model.wifi_connect_poll_id;
+            // the tick of the running poll is still pending
+            if let WifiState::Ready { status, .. } = &mut model.wifi_state {
+                status.state = WifiConnectionState::Failed("Connection failed".to_string());
+            }
             let mut cmd = handle(
-                WifiEvent::StatusResponse(4, Ok(status_response("connecting"))),
+                WifiEvent::StatusResponse(2, Ok(status_response("connecting"))),
                 &mut model,
             );
             assert!(has_timer(&mut cmd));
+            assert_eq!(connection_state(&model), &WifiConnectionState::Connecting);
+
+            let mut cmd = handle(WifiEvent::ConnectPollTick(old_poll), &mut model);
+            cmd.expect_done();
         }
     }
 
