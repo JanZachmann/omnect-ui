@@ -6,10 +6,16 @@ use crate::config::AppConfig;
 use anyhow::{Context, Result, anyhow, ensure};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use log::{debug, error};
-use std::{fs::File, io::Write, path::Path};
+use std::{
+    fmt,
+    fs::File,
+    io::Write,
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 
 #[cfg(any(test, feature = "mock"))]
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, MutexGuard};
 
 #[cfg(any(test, feature = "mock"))]
 #[allow(dead_code)]
@@ -17,6 +23,26 @@ static PASSWORD_FILE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(())
 
 const MAX_RETRIES: u32 = 3;
 const RETRY_DELAY_MS: u64 = 100;
+
+// Serializes stores, so a restore cannot write an old snapshot over another store
+static STORE_LOCK: Mutex<()> = Mutex::new(());
+
+/// A store failed and the previous password file could not be put back, so the
+/// new password may be in effect
+#[derive(Debug)]
+pub struct RestoreFailed(pub anyhow::Error);
+
+impl fmt::Display for RestoreFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "failed to restore the previous password file: {:#}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for RestoreFailed {}
 
 /// Service for password management operations
 pub struct PasswordService;
@@ -90,6 +116,9 @@ impl PasswordService {
 
     /// Put back the password file as it was before a failed store
     fn restore(password_file: &Path, previous: Option<&[u8]>) -> Result<()> {
+        if std::fs::read(password_file).ok().as_deref() == previous {
+            return Ok(());
+        }
         match previous {
             Some(content) => Self::write_atomic(password_file, content),
             None => match std::fs::remove_file(password_file) {
@@ -109,9 +138,11 @@ impl PasswordService {
     /// # Returns
     /// Result indicating success or failure. On an error the previous password
     /// file is put back, so the previous password stays in effect. Only if that
-    /// also fails, which is logged, the state of the file is unknown.
+    /// also fails, the error contains [`RestoreFailed`].
     pub fn store_or_update_password(password: &str) -> Result<()> {
         debug!("store_or_update_password() called");
+
+        let _guard = STORE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
 
         let password_file = &AppConfig::get().paths.password_file;
         let previous = match std::fs::read(password_file) {
@@ -134,7 +165,11 @@ impl PasswordService {
         }
 
         if let Err(e) = Self::restore(password_file, previous.as_deref()) {
-            error!("failed to restore the previous password file: {e:#}");
+            let e = RestoreFailed(e);
+            error!("{e}");
+            return Err(anyhow!(e)).context(format!(
+                "store_or_update_password failed after retries: {last_error:#}"
+            ));
         }
         Err(last_error).context("store_or_update_password failed after retries")
     }

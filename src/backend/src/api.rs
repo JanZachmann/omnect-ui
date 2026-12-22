@@ -13,7 +13,7 @@ use crate::{
     omnect_device_service_client::{DeviceServiceClient, FactoryReset, RunUpdate},
     services::{
         auth::{
-            AuthorizationService, PasswordService, SigningKey, TokenManager,
+            AuthorizationService, PasswordService, RestoreFailed, SigningKey, TokenManager,
             authorization::FleetIdUnavailable,
         },
         firmware::FirmwareService,
@@ -253,12 +253,18 @@ where
 
         let result = PasswordService::store_or_update_password(&body.password);
 
-        if result.is_ok() {
+        if Self::password_may_have_changed(&result) {
             token_manager.rotate();
             session.purge();
         }
 
         handle_service_result(result, "update_password")
+    }
+
+    fn password_may_have_changed(store_result: &Result<()>) -> bool {
+        store_result
+            .as_ref()
+            .map_or_else(|e| e.downcast_ref::<RestoreFailed>().is_some(), |()| true)
     }
 
     pub async fn require_set_password() -> impl Responder {
@@ -838,6 +844,19 @@ mod tests {
             );
 
             assert!(!PasswordService::password_exists());
+        }
+
+        #[tokio::test]
+        async fn only_a_failed_restore_counts_as_password_change() {
+            let failed: Result<()> = Err(anyhow::anyhow!("failed to write password file"));
+            let restore_failed: Result<()> = Err(anyhow::anyhow!(RestoreFailed(anyhow::anyhow!(
+                "disk error"
+            ))))
+            .map_err(|e| e.context("store_or_update_password failed"));
+
+            assert!(TestApi::password_may_have_changed(&Ok(())));
+            assert!(!TestApi::password_may_have_changed(&failed));
+            assert!(TestApi::password_may_have_changed(&restore_failed));
         }
     }
 }
