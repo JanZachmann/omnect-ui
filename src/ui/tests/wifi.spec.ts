@@ -590,6 +590,20 @@ test.describe('WiFi Management', () => {
     await expect(page.locator('[data-cy=wifi-status-error]')).toContainText('wifi-commissioning-service not available', { timeout: 10000 });
     await expect(page.locator('[data-cy=wifi-disconnect-button]')).toBeVisible();
   });
+
+  test('connect that runs before the page loads is shown', async ({ page }) => {
+    await setupMocks(page);
+    await page.unroute('**/wifi/status');
+    await mockWifiStatus(page, 'connecting', 'HomeNetwork', null);
+    await loginAndNavigateWith(page);
+
+    await page.getByRole('tab', { name: /wlan0/i }).click();
+    await expect(page.getByText('Connecting to HomeNetwork...')).toBeVisible({ timeout: 10000 });
+
+    await page.unroute('**/wifi/status');
+    await mockWifiStatus(page, 'connected', 'HomeNetwork', '192.168.1.100');
+    await expect(page.locator('[data-cy=wifi-disconnect-button]')).toBeVisible({ timeout: 10000 });
+  });
 });
 
 test.describe('WiFi and Network Config Interaction', () => {
@@ -731,8 +745,6 @@ test.describe('WiFi and Network Config Interaction', () => {
     await mockWifiScanStart(page);
     await mockWifiScanResults(page, 'finished', scanNetworks);
     await mockWifiConnect(page);
-    // Status stays at 'connecting' indefinitely so WiFi never completes
-    await mockWifiStatus(page, 'connecting', 'HomeNetwork', null);
     await mockNetworkConfigSuccess(page);
     await loginAndNavigateWith(page, staticAdapters);
 
@@ -743,6 +755,9 @@ test.describe('WiFi and Network Config Interaction', () => {
     await expect(page.locator('[data-cy="wifi-network-HomeNetwork"]')).toBeVisible({ timeout: 10000 });
     await page.locator('[data-cy="wifi-network-HomeNetwork"]').click();
     await page.locator('[data-cy=wifi-password-input] input').fill('mypassword');
+    // Status stays at 'connecting' after the connect, so WiFi never completes
+    await page.unroute('**/wifi/status');
+    await mockWifiStatus(page, 'connecting', 'HomeNetwork', null);
     await page.locator('[data-cy=wifi-connect-button]').click();
     // WiFi is now in Connecting state
     await expect(page.getByText('Connecting to HomeNetwork...')).toBeVisible({ timeout: 5000 });

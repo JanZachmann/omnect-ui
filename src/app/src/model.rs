@@ -87,6 +87,14 @@ pub struct Model {
     pub wifi_state: WifiState,
     // Number of availability checks in a row that found the WiFi service not (yet) running
     pub wifi_availability_retries: u32,
+    // Ids of the last WiFi status request sent and the last one applied; an older answer is
+    // dropped. Kept outside `WifiState` so a new `Ready` state does not reset them.
+    pub wifi_status_request_id: u64,
+    pub wifi_status_applied_id: u64,
+    // Id of the current connect poll; a tick of an older poll is dropped
+    pub wifi_connect_poll_id: u64,
+    // Last status request id sent before a connect poll timed out
+    pub wifi_connect_timeout_request_id: u64,
 }
 
 impl Model {

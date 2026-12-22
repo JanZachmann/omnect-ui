@@ -345,8 +345,15 @@ macro_rules! http_get {
 ///
 /// # Example
 /// ```ignore
+/// auth_get!(Wifi, WifiEvent, model, "/wifi/networks", SavedNetworksResponse, "WiFi networks",
+///     expect_json: WifiSavedNetworksResponse)
+/// ```
+///
+/// With `id:`, the response event gets the id as first field, e.g. to drop an answer that
+/// arrives after a newer one:
+/// ```ignore
 /// auth_get!(Wifi, WifiEvent, model, "/wifi/status", StatusResponse, "WiFi status",
-///     expect_json: WifiStatusApiResponse)
+///     id: id, expect_json: WifiStatusResponse)
 /// ```
 #[macro_export]
 macro_rules! auth_get {
@@ -362,6 +369,27 @@ macro_rules! auth_get {
                         |event_result| {
                             $crate::events::Event::$domain(
                                 $crate::events::$domain_event::$response_event(event_result),
+                            )
+                        },
+                    )
+                })
+        } else {
+            $crate::handle_background_auth_error($model, $action)
+        }
+    }};
+    ($domain:ident, $domain_event:ident, $model:expr, $endpoint:expr, $response_event:ident, $action:expr, id: $id:expr, expect_json: $response_type:ty) => {{
+        if let Some(token) = &$model.auth_token {
+            let id = $id;
+            $crate::HttpCmd::get($crate::build_url($endpoint))
+                .header("Authorization", format!("Bearer {token}"))
+                .build()
+                .then_send(move |result| {
+                    $crate::authenticated_response(
+                        result,
+                        |result| $crate::process_json_response::<$response_type>($action, result),
+                        move |event_result| {
+                            $crate::events::Event::$domain(
+                                $crate::events::$domain_event::$response_event(id, event_result),
                             )
                         },
                     )
