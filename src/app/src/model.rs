@@ -93,6 +93,8 @@ pub struct Model {
     pub wifi_status_applied_id: u64,
     // Id of the current connect poll; a tick of an older poll is dropped
     pub wifi_connect_poll_id: u64,
+    // Last status request id sent before a connect poll timed out
+    pub wifi_connect_timeout_request_id: u64,
 }
 
 impl Model {

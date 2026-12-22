@@ -348,8 +348,7 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
             }
             if *connect_poll_attempt >= CONNECT_POLL_MAX_ATTEMPTS {
                 status.state = WifiConnectionState::Failed("Connection timed out".to_string());
-                // A late 'connecting' answer of this poll must not start it again
-                model.wifi_status_applied_id = model.wifi_status_request_id;
+                model.wifi_connect_timeout_request_id = model.wifi_status_request_id;
                 return render();
             }
             *connect_poll_attempt += 1;
@@ -409,8 +408,12 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                             "idle" if !was_connecting => {
                                 status.state = WifiConnectionState::Idle;
                             }
-                            // A connect runs that this page did not start, e.g. before a reload
-                            "connecting" if !was_connecting => {
+                            // A connect runs that this page did not start, e.g. before a reload.
+                            // A request sent before a poll timeout does not start the poll again.
+                            "connecting"
+                                if !was_connecting
+                                    && id > model.wifi_connect_timeout_request_id =>
+                            {
                                 status.state = WifiConnectionState::Connecting;
                                 *connect_poll = 0;
                                 return Command::all([render(), start_connect_poll(model)]);
@@ -1420,9 +1423,7 @@ mod tests {
             });
         }
 
-        #[test]
-        fn late_connecting_answer_after_timeout_is_dropped() {
-            let mut model = connecting_with_two_polls();
+        fn timed_out(model: &mut Model) {
             if let WifiState::Ready {
                 connect_poll_attempt,
                 ..
@@ -1432,17 +1433,48 @@ mod tests {
             }
             let _ = handle(
                 WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
-                &mut model,
+                model,
             );
+        }
+
+        #[test]
+        fn late_connecting_answer_after_timeout_starts_no_poll() {
+            let mut model = connecting_with_two_polls();
+            timed_out(&mut model);
             let mut cmd = handle(
                 WifiEvent::StatusResponse(2, Ok(status_response("connecting"))),
                 &mut model,
             );
-            cmd.expect_done();
+            assert!(!has_timer(&mut cmd));
             assert!(matches!(
                 connection_state(&model),
                 WifiConnectionState::Failed(msg) if msg.contains("timed out")
             ));
+
+            // a request sent after the timeout shows the running connect again
+            let _ = handle(WifiEvent::GetStatus, &mut model);
+            let mut cmd = handle(
+                WifiEvent::StatusResponse(3, Ok(status_response("connecting"))),
+                &mut model,
+            );
+            assert!(has_timer(&mut cmd));
+            assert_eq!(connection_state(&model), &WifiConnectionState::Connecting);
+        }
+
+        #[test]
+        fn late_connected_answer_after_timeout_is_applied() {
+            let mut model = connecting_with_two_polls();
+            let _ = handle(
+                WifiEvent::StatusResponse(1, Err("WiFi connect status failed: 503".to_string())),
+                &mut model,
+            );
+            timed_out(&mut model);
+            let _ = handle(
+                WifiEvent::StatusResponse(2, Ok(status_response("connected"))),
+                &mut model,
+            );
+            assert_eq!(status_error(&model), None);
+            assert_eq!(connection_state(&model), &WifiConnectionState::Connected);
         }
 
         #[test]
