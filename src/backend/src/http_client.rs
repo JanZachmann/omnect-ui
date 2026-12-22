@@ -1,4 +1,4 @@
-use crate::services::network::PendingRollback;
+use crate::services::network::{ChangeInProgress, PendingRollback};
 use actix_web::HttpResponse;
 use anyhow::{Context, Result, ensure};
 use log::error;
@@ -100,7 +100,7 @@ where
 
 #[must_use]
 pub fn service_error_response(e: &anyhow::Error) -> HttpResponse {
-    if e.is::<PendingRollback>() {
+    if e.is::<PendingRollback>() || e.is::<ChangeInProgress>() {
         HttpResponse::Conflict().body(e.to_string())
     } else if is_timeout(e) {
         HttpResponse::GatewayTimeout().body(e.to_string())
@@ -218,6 +218,17 @@ mod tests {
             assert_eq!(response.status(), StatusCode::CONFLICT);
             assert_eq!(to_bytes(response.into_body()).await.unwrap(), body);
         }
+    }
+
+    #[tokio::test]
+    async fn change_in_progress_is_a_conflict() {
+        let response = service_error_response(&ChangeInProgress.into());
+
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            to_bytes(response.into_body()).await.unwrap(),
+            ChangeInProgress.to_string()
+        );
     }
 
     #[test]
