@@ -95,7 +95,9 @@ const uploadFile = async () => {
 		if (isAxiosError(err) && err.response?.status === 401) {
 			sendEvent(new EventVariantAuth(new AuthEventVariantSessionExpired()))
 		} else {
-			const errorMsg = `Uploading file failed: ${err as AxiosError}`
+			const body = isAxiosError(err) ? err.response?.data : undefined
+			const reason = typeof body === "string" && body !== "" ? body : `${err as AxiosError}`
+			const errorMsg = `Uploading file failed: ${reason}`
 			showError(errorMsg)
 			// Notify Core: Upload Failed
 			sendEvent(new EventVariantDevice(new DeviceEventVariantUploadFailed(errorMsg)))
