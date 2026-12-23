@@ -65,9 +65,10 @@ const server = Bun.serve({
       global.refuseUpgrade = false;
       return new Response('OK');
     }
-    // Drop all open sockets, as a lost connection does
+    // Drop all open sockets, as a lost connection does, or with the given close code
     if (req.method === 'POST' && url.pathname === '/api/internal/close') {
-      for (const ws of sockets) ws.close();
+      const { code } = await req.json().catch(() => ({}));
+      for (const ws of sockets) ws.close(code);
       return new Response('OK');
     }
     // Refuse the upgrade, as the backend does for an ended session

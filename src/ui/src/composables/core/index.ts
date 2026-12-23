@@ -174,8 +174,8 @@ websocketInstance.onOpened(() => {
 	sendEventToCore(new EventVariantWebSocket(new WebSocketEventVariantOpened()))
 	fetch('/republish', { method: 'POST' }).catch((e) => console.error('[useCore] Failed to trigger republish:', e))
 })
-websocketInstance.onClosed(() => {
-	sendEventToCore(new EventVariantWebSocket(new WebSocketEventVariantClosed()))
+websocketInstance.onClosed((code: number) => {
+	sendEventToCore(new EventVariantWebSocket(new WebSocketEventVariantClosed(code)))
 })
 websocketInstance.onError(() => {
 	sendEventToCore(new EventVariantWebSocket(new WebSocketEventVariantError()))

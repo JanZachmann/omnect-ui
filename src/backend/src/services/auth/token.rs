@@ -4,7 +4,8 @@ use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode, get_current_timestamp,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
+use tokio::sync::watch;
 
 const TOKEN_SUBJECT: &str = "omnect-ui";
 const TOKEN_EXPIRE_HOURS: u64 = 2;
@@ -27,7 +28,7 @@ struct Claims {
 /// one signing key, so `rotate` ends the tokens of every clone.
 #[derive(Clone)]
 pub struct TokenManager {
-    key: Arc<RwLock<SigningKey>>,
+    key: watch::Sender<SigningKey>,
 }
 
 /// Snapshot of the signing key at one point in time
@@ -35,7 +36,7 @@ pub struct TokenManager {
 /// A token signed with a snapshot taken before `TokenManager::rotate` is
 /// invalid. A handler signs with the snapshot that authenticated its
 /// request, so a rotation during the request cannot give it a valid token.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SigningKey(Arc<[u8]>);
 
 impl TokenManager {
@@ -47,7 +48,7 @@ impl TokenManager {
     #[must_use]
     pub fn new(secret: &str) -> Self {
         Self {
-            key: Arc::new(RwLock::new(SigningKey(secret.as_bytes().into()))),
+            key: watch::Sender::new(SigningKey(secret.as_bytes().into())),
         }
     }
 
@@ -55,21 +56,26 @@ impl TokenManager {
     #[must_use]
     pub fn random() -> Self {
         Self {
-            key: Arc::new(RwLock::new(SigningKey::random())),
+            key: watch::Sender::new(SigningKey::random()),
         }
     }
 
     #[must_use]
     pub fn signing_key(&self) -> SigningKey {
-        self.key
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.key.borrow().clone()
     }
 
     /// Replace the signing key with a random one, which ends all issued tokens
     pub fn rotate(&self) {
-        *self.key.write().unwrap_or_else(PoisonError::into_inner) = SigningKey::random();
+        self.key.send_replace(SigningKey::random());
+    }
+
+    /// Wait until the signing key is no longer `key`, so a token signed with
+    /// it has become invalid. Returns at once if the key changed already.
+    pub async fn wait_for_rotation(&self, key: &SigningKey) {
+        let mut rx = self.key.subscribe();
+        // The sender lives in `self`, so the channel cannot close here
+        let _ = rx.wait_for(|current| current != key).await;
     }
 
     #[must_use]

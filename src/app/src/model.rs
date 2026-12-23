@@ -37,6 +37,9 @@ pub struct Model {
     pub auth_token: Option<String>,
     pub is_authenticated: bool,
     pub requires_password_set: bool,
+    /// A logout or password update runs. The backend ends the session tokens during the
+    /// request and closes the WebSocket.
+    pub is_ending_session: bool,
 
     // UI state
     pub is_loading: bool,
@@ -102,6 +105,7 @@ impl Model {
     pub fn invalidate_session(&mut self) {
         self.is_authenticated = false;
         self.auth_token = None;
+        self.is_ending_session = false;
         // The device can reboot before the next login, and the acked flags of the new boot
         // would show these results as new. The WebSocket sends the current ones after the login.
         if let Some(factory_reset) = &mut self.factory_reset {

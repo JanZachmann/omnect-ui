@@ -80,7 +80,7 @@ pub fn handle(event: WebSocketEvent, model: &mut Model) -> Command<Effect, Event
             }
             crux_core::render::render()
         }
-        WebSocketEvent::Closed => handle_closed(model),
+        WebSocketEvent::Closed { code } => handle_closed(model, code),
         WebSocketEvent::SubscribeResponse(Err(message)) => {
             model.set_background_error(format!("Failed to subscribe to device updates: {message}"));
             crux_core::render::render()
@@ -94,6 +94,9 @@ pub fn handle(event: WebSocketEvent, model: &mut Model) -> Command<Effect, Event
     }
 }
 
+/// Close code the backend sends when the signing key changed, so the session has ended
+pub const SESSION_ENDED_CLOSE_CODE: u16 = 1008;
+
 /// Shown while the socket of a session is closed and the shell connects again
 pub const CONNECTION_LOST_MESSAGE: &str =
     "Connection to the device lost. Live updates resume when it is back.";
@@ -103,16 +106,27 @@ pub const CONNECTION_LOST_MESSAGE: &str =
 /// as the upgrade of `/ws` is, so a 401 means the session ended.
 ///
 /// Reboot, factory reset, update and network change close the socket on purpose and end
-/// the session in their own flow, so nothing is done while one of them runs.
-fn handle_closed(model: &mut Model) -> Command<Effect, Event> {
+/// the session in their own flow, so nothing is done while one of them runs. A logout or
+/// password update ends the session in its own flow too. Another close during the request
+/// keeps the connection state, so it is reported on the next close if a password update
+/// fails.
+fn handle_closed(model: &mut Model, code: u16) -> Command<Effect, Event> {
+    if model.is_ending_session {
+        if code == SESSION_ENDED_CLOSE_CODE {
+            model.is_connected = false;
+            return crux_core::render::render();
+        }
+        return Command::done();
+    }
     let was_connected = std::mem::replace(&mut model.is_connected, false);
     let operation_running = model.device_operation_state.is_in_progress()
         || model.network_change_state.is_in_progress();
     if !model.is_authenticated || operation_running {
         return crux_core::render::render();
     }
-    // Set once per lost connection, so it does not come back after each failed attempt
-    if was_connected {
+    // Set once per lost connection, so it does not come back after each failed attempt.
+    // A socket closed because the session ended is no lost connection.
+    if was_connected && code != SESSION_ENDED_CLOSE_CODE {
         model.set_background_error(CONNECTION_LOST_MESSAGE.into());
     }
     Command::all([
@@ -263,6 +277,9 @@ mod tests {
         };
         use crux_http::protocol::{HttpResponse, HttpResult};
 
+        /// Close code of a connection lost without a close frame
+        const ABNORMAL_CLOSE_CODE: u16 = 1006;
+
         fn session_model() -> Model {
             Model {
                 is_authenticated: true,
@@ -311,7 +328,12 @@ mod tests {
 
             let mut cmd = handle(WebSocketEvent::Error, &mut model);
             cmd.expect_no_effects();
-            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+            let mut cmd = handle(
+                WebSocketEvent::Closed {
+                    code: ABNORMAL_CLOSE_CODE,
+                },
+                &mut model,
+            );
 
             assert!(!model.is_connected);
             assert_eq!(
@@ -348,7 +370,12 @@ mod tests {
                     ..session_model()
                 };
 
-                let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+                let mut cmd = handle(
+                    WebSocketEvent::Closed {
+                        code: ABNORMAL_CLOSE_CODE,
+                    },
+                    &mut model,
+                );
 
                 assert!(has_http(&mut cmd), "state {state:?}");
             }
@@ -362,7 +389,12 @@ mod tests {
                 ..session_model()
             };
 
-            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+            let mut cmd = handle(
+                WebSocketEvent::Closed {
+                    code: ABNORMAL_CLOSE_CODE,
+                },
+                &mut model,
+            );
 
             assert!(!model.is_connected);
             assert!(model.is_loading);
@@ -390,7 +422,12 @@ mod tests {
                 ..session_model()
             };
 
-            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+            let mut cmd = handle(
+                WebSocketEvent::Closed {
+                    code: ABNORMAL_CLOSE_CODE,
+                },
+                &mut model,
+            );
 
             assert_eq!(model.background_error_message, None);
             assert!(has_http(&mut cmd));
@@ -403,11 +440,98 @@ mod tests {
                 ..Default::default()
             };
 
-            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+            let mut cmd = handle(
+                WebSocketEvent::Closed {
+                    code: ABNORMAL_CLOSE_CODE,
+                },
+                &mut model,
+            );
 
             assert!(!model.is_connected);
             assert_eq!(model.background_error_message, None);
             assert!(!has_http(&mut cmd));
+        }
+
+        #[test]
+        fn closed_because_session_ended_checks_session_without_error() {
+            let mut model = session_model();
+
+            let mut cmd = handle(
+                WebSocketEvent::Closed {
+                    code: SESSION_ENDED_CLOSE_CODE,
+                },
+                &mut model,
+            );
+
+            assert!(!model.is_connected);
+            assert_eq!(model.background_error_message, None);
+            assert!(has_http(&mut cmd));
+        }
+
+        fn session_ending_events() -> [(AuthEvent, AuthEvent); 2] {
+            [
+                (
+                    AuthEvent::Logout,
+                    AuthEvent::LogoutResponse(Err("Network error".into())),
+                ),
+                (
+                    AuthEvent::UpdatePassword {
+                        current_password: "old".into(),
+                        password: "new".into(),
+                    },
+                    AuthEvent::UpdatePasswordResponse(Err("Network error".into())),
+                ),
+            ]
+        }
+
+        fn closed(code: u16, model: &mut Model) -> Command<Effect, Event> {
+            handle(WebSocketEvent::Closed { code }, model)
+        }
+
+        #[test]
+        fn lost_connection_during_failed_logout_or_password_update_is_reported() {
+            for (request, response) in session_ending_events() {
+                let mut model = session_model();
+                let _ = crate::update::update(Event::Auth(request), &mut model);
+
+                let mut cmd = closed(ABNORMAL_CLOSE_CODE, &mut model);
+
+                assert!(model.is_connected);
+                assert_eq!(model.background_error_message, None);
+                assert!(!has_http(&mut cmd));
+
+                // The failed request keeps the session, and the failed reconnect reports the
+                // lost connection
+                let _ = crate::update::update(Event::Auth(response), &mut model);
+                let mut cmd = closed(ABNORMAL_CLOSE_CODE, &mut model);
+
+                assert_eq!(
+                    model.background_error_message.as_deref(),
+                    Some(CONNECTION_LOST_MESSAGE)
+                );
+                assert!(has_http(&mut cmd));
+            }
+        }
+
+        #[test]
+        fn session_end_during_failed_logout_or_password_update_is_no_lost_connection() {
+            for (request, response) in session_ending_events() {
+                let mut model = session_model();
+                let _ = crate::update::update(Event::Auth(request), &mut model);
+
+                let mut cmd = closed(SESSION_ENDED_CLOSE_CODE, &mut model);
+
+                assert!(!model.is_connected);
+                assert!(!has_http(&mut cmd));
+
+                // The backend ended the session although the request failed, so the refused
+                // reconnect only checks the session
+                let _ = crate::update::update(Event::Auth(response), &mut model);
+                let mut cmd = closed(ABNORMAL_CLOSE_CODE, &mut model);
+
+                assert_eq!(model.background_error_message, None);
+                assert!(has_http(&mut cmd));
+            }
         }
 
         #[test]
@@ -417,7 +541,12 @@ mod tests {
                 ..session_model()
             };
 
-            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+            let mut cmd = handle(
+                WebSocketEvent::Closed {
+                    code: ABNORMAL_CLOSE_CODE,
+                },
+                &mut model,
+            );
 
             assert!(!model.is_connected);
             assert_eq!(model.background_error_message, None);
@@ -457,7 +586,12 @@ mod tests {
                     ..session_model()
                 };
 
-                let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+                let mut cmd = handle(
+                    WebSocketEvent::Closed {
+                        code: ABNORMAL_CLOSE_CODE,
+                    },
+                    &mut model,
+                );
 
                 assert!(!model.is_connected, "state {state:?}");
                 assert_eq!(model.background_error_message, None, "state {state:?}");
@@ -477,14 +611,24 @@ mod tests {
                 ..session_model()
             };
 
-            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+            let mut cmd = handle(
+                WebSocketEvent::Closed {
+                    code: ABNORMAL_CLOSE_CODE,
+                },
+                &mut model,
+            );
 
             assert!(has_http(&mut cmd));
         }
 
         fn session_check_event(status: u16) -> Event {
             let mut model = session_model();
-            let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+            let mut cmd = handle(
+                WebSocketEvent::Closed {
+                    code: ABNORMAL_CLOSE_CODE,
+                },
+                &mut model,
+            );
             let mut request = cmd
                 .effects()
                 .find_map(|e| match e {

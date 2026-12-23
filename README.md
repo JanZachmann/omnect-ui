@@ -119,7 +119,7 @@ Both paths are under `/data`, which is the persistent, writable partition on omn
 
 **Authentication required (session cookie, Bearer token, or Basic Auth):**
 
-- `GET /ws` — WebSocket
+- `GET /ws` — WebSocket; it closes with code 1008 (policy violation) when the signing key changes
 - `GET /session` — 204 while the session is valid; the UI uses it to tell a refused WebSocket upgrade from a lost connection
 - `POST /token/login`, `GET /token/refresh` — issue / refresh session token
 - `POST /update/file`, `/update/load`, `/update/run` — firmware update
@@ -239,7 +239,7 @@ omnect UI protects device settings with authentication.
 - On first use no password exists: the UI needs a valid omnect-portal login (it redirects to the portal login if there is none), then shows a **Set Password** page
 - When the stored portal token has expired or is rejected, the UI starts the portal login again. If the token from a new portal login is rejected (missing role, tenant or fleet), the UI shows "You are not authorized." If the portal login itself fails, the UI shows the reason.
 - Passwords are hashed and stored on the device; the session is managed via JWT
-- A logout or a password change ends the sessions of all browsers
+- A logout or a password change ends the sessions of all browsers; their live updates stop and they go to the login page
 - After the first password is set, the UI deletes the stored portal token
 
 ---

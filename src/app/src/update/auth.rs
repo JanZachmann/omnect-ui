@@ -39,14 +39,19 @@ pub fn handle(event: AuthEvent, model: &mut Model) -> Command<Effect, Event> {
         }
 
         AuthEvent::Logout => {
+            // Without a token no request is sent, and no response clears the flag
+            model.is_ending_session = model.auth_token.is_some();
             auth_post!(Auth, AuthEvent, model, "/logout", LogoutResponse, "Logout")
         }
 
-        AuthEvent::LogoutResponse(result) => handle_response!(model, result, {
-            on_success: |model, ()| {
-                model.invalidate_session();
-            },
-        }),
+        AuthEvent::LogoutResponse(result) => {
+            model.is_ending_session = false;
+            handle_response!(model, result, {
+                on_success: |model, ()| {
+                    model.invalidate_session();
+                },
+            })
+        }
 
         AuthEvent::SetPassword { password } => {
             let request = SetPasswordRequest { password };
@@ -79,18 +84,22 @@ pub fn handle(event: AuthEvent, model: &mut Model) -> Command<Effect, Event> {
                 current_password,
                 password,
             };
+            model.is_ending_session = model.auth_token.is_some();
             auth_post!(Auth, AuthEvent, model, "/update-password", UpdatePasswordResponse, "Update password",
                 body_json: &request
             )
         }
 
         // The backend ends all session tokens on a password change, also this one
-        AuthEvent::UpdatePasswordResponse(result) => handle_response!(model, result, {
-            on_success: |model, ()| {
-                model.invalidate_session();
-            },
-            success_message: "Password updated successfully",
-        }),
+        AuthEvent::UpdatePasswordResponse(result) => {
+            model.is_ending_session = false;
+            handle_response!(model, result, {
+                on_success: |model, ()| {
+                    model.invalidate_session();
+                },
+                success_message: "Password updated successfully",
+            })
+        }
 
         AuthEvent::CheckRequiresPasswordSet => {
             unauth_post!(Auth, AuthEvent, model, "/require-set-password", CheckRequiresPasswordSetResponse, "Check password",
@@ -260,6 +269,26 @@ mod tests {
 
     mod logout {
         use super::*;
+
+        #[test]
+        fn without_token_does_not_mark_session_as_ending() {
+            for event in [
+                AuthEvent::Logout,
+                AuthEvent::UpdatePassword {
+                    current_password: "old".into(),
+                    password: "new".into(),
+                },
+            ] {
+                let mut model = Model {
+                    is_authenticated: true,
+                    ..Default::default()
+                };
+
+                let _ = handle(event, &mut model);
+
+                assert!(!model.is_ending_session);
+            }
+        }
 
         #[test]
         fn posts_to_logout_endpoint() {
