@@ -102,12 +102,14 @@ pub const CONNECTION_LOST_MESSAGE: &str =
 /// network. The session check tells them apart: it is authenticated by the session cookie,
 /// as the upgrade of `/ws` is, so a 401 means the session ended.
 ///
-/// Reboot, factory reset, update and network change close the socket on purpose and end
-/// the session in their own flow, so nothing is done while one of them runs.
+/// Reboot, factory reset, update, network change, logout and password update close the
+/// socket on purpose and end the session in their own flow, so nothing is done while one of
+/// them runs.
 fn handle_closed(model: &mut Model) -> Command<Effect, Event> {
     let was_connected = std::mem::replace(&mut model.is_connected, false);
     let operation_running = model.device_operation_state.is_in_progress()
-        || model.network_change_state.is_in_progress();
+        || model.network_change_state.is_in_progress()
+        || model.is_ending_session;
     if !model.is_authenticated || operation_running {
         return crux_core::render::render();
     }
@@ -408,6 +410,39 @@ mod tests {
             assert!(!model.is_connected);
             assert_eq!(model.background_error_message, None);
             assert!(!has_http(&mut cmd));
+        }
+
+        #[test]
+        fn closed_during_logout_or_password_update_is_ignored() {
+            let session_ending_events = [
+                (
+                    AuthEvent::Logout,
+                    AuthEvent::LogoutResponse(Err("Network error".into())),
+                ),
+                (
+                    AuthEvent::UpdatePassword {
+                        current_password: "old".into(),
+                        password: "new".into(),
+                    },
+                    AuthEvent::UpdatePasswordResponse(Err("Network error".into())),
+                ),
+            ];
+            for (request, response) in session_ending_events {
+                let mut model = session_model();
+                let _ = crate::update::update(Event::Auth(request), &mut model);
+
+                let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+
+                assert!(!model.is_connected);
+                assert_eq!(model.background_error_message, None);
+                assert!(!has_http(&mut cmd));
+
+                // A failed request keeps the session, so the next close checks it again
+                let _ = crate::update::update(Event::Auth(response), &mut model);
+                let mut cmd = handle(WebSocketEvent::Closed, &mut model);
+
+                assert!(has_http(&mut cmd));
+            }
         }
 
         #[test]

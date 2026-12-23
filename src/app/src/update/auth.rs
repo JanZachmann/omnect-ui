@@ -39,14 +39,18 @@ pub fn handle(event: AuthEvent, model: &mut Model) -> Command<Effect, Event> {
         }
 
         AuthEvent::Logout => {
+            model.is_ending_session = true;
             auth_post!(Auth, AuthEvent, model, "/logout", LogoutResponse, "Logout")
         }
 
-        AuthEvent::LogoutResponse(result) => handle_response!(model, result, {
-            on_success: |model, ()| {
-                model.invalidate_session();
-            },
-        }),
+        AuthEvent::LogoutResponse(result) => {
+            model.is_ending_session = false;
+            handle_response!(model, result, {
+                on_success: |model, ()| {
+                    model.invalidate_session();
+                },
+            })
+        }
 
         AuthEvent::SetPassword { password } => {
             let request = SetPasswordRequest { password };
@@ -79,18 +83,22 @@ pub fn handle(event: AuthEvent, model: &mut Model) -> Command<Effect, Event> {
                 current_password,
                 password,
             };
+            model.is_ending_session = true;
             auth_post!(Auth, AuthEvent, model, "/update-password", UpdatePasswordResponse, "Update password",
                 body_json: &request
             )
         }
 
         // The backend ends all session tokens on a password change, also this one
-        AuthEvent::UpdatePasswordResponse(result) => handle_response!(model, result, {
-            on_success: |model, ()| {
-                model.invalidate_session();
-            },
-            success_message: "Password updated successfully",
-        }),
+        AuthEvent::UpdatePasswordResponse(result) => {
+            model.is_ending_session = false;
+            handle_response!(model, result, {
+                on_success: |model, ()| {
+                    model.invalidate_session();
+                },
+                success_message: "Password updated successfully",
+            })
+        }
 
         AuthEvent::CheckRequiresPasswordSet => {
             unauth_post!(Auth, AuthEvent, model, "/require-set-password", CheckRequiresPasswordSetResponse, "Check password",

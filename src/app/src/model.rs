@@ -37,6 +37,9 @@ pub struct Model {
     pub auth_token: Option<String>,
     pub is_authenticated: bool,
     pub requires_password_set: bool,
+    /// A logout or password update runs. The backend ends the session tokens during the
+    /// request and closes the WebSocket.
+    pub is_ending_session: bool,
 
     // UI state
     pub is_loading: bool,
