@@ -17,8 +17,9 @@ use crate::{
 
 /// Max scan poll attempts (500ms each → 30s total)
 const SCAN_POLL_MAX_ATTEMPTS: u32 = 60;
-/// Max connect poll attempts (1s each → 30s total)
-const CONNECT_POLL_MAX_ATTEMPTS: u32 = 30;
+/// Max connect poll attempts (1s each → 45s total). wcs gives up after 30 s for the
+/// association and 6 s for the IP address, and before that it may wait on its previous connect.
+const CONNECT_POLL_MAX_ATTEMPTS: u32 = 45;
 /// `WiFi` scan poll interval
 const WIFI_SCAN_POLL_INTERVAL_MS: u64 = 500;
 /// `WiFi` connect poll interval
@@ -229,7 +230,7 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                             *scan_results = networks;
                             *scan_state = WifiScanState::Finished;
                         }
-                        // If state is still "scanning", keep polling (Shell timer continues)
+                        // If state is still "scanning", the next poll tick asks again
                         render()
                     }
                 )
@@ -290,6 +291,7 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
             let psk = wifi_psk::compute_wpa_psk(&password, &ssid);
             // A status request sent before the connect may report the previous network
             model.wifi_status_applied_id = model.wifi_status_request_id;
+            model.wifi_connect_accepted_request_id = None;
 
             with_ready_state!(model, |_iface,
                                       status,
@@ -327,6 +329,7 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                     }
                 )
             } else {
+                model.wifi_connect_accepted_request_id = Some(model.wifi_status_request_id);
                 Command::all([render(), start_connect_poll(model)])
             }
         }
@@ -375,6 +378,9 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                 if let WifiState::Ready { status_error, .. } = &mut model.wifi_state {
                     *status_error = None;
                 }
+                let connect_ended = model
+                    .wifi_connect_accepted_request_id
+                    .is_some_and(|accepted| id > accepted);
                 with_ready_state!(
                     model,
                     |_iface,
@@ -405,7 +411,9 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                                 status.state =
                                     WifiConnectionState::Failed("Connection failed".to_string());
                             }
-                            "idle" if !was_connecting => {
+                            // wcs reports connecting before it accepts a connect, so an idle answer
+                            // to a request sent after that means the connect ended.
+                            "idle" if !was_connecting || connect_ended => {
                                 status.state = WifiConnectionState::Idle;
                             }
                             // A connect runs that this page did not start, e.g. before a reload.
@@ -416,6 +424,8 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                             {
                                 status.state = WifiConnectionState::Connecting;
                                 *connect_poll = 0;
+                                model.wifi_connect_accepted_request_id =
+                                    Some(model.wifi_status_request_id);
                                 return Command::all([render(), start_connect_poll(model)]);
                             }
                             _ => {}
@@ -1494,6 +1504,90 @@ mod tests {
             );
             assert_eq!(status_error(&model), None);
             assert_eq!(connection_state(&model), &WifiConnectionState::Connected);
+        }
+
+        #[test]
+        fn idle_answer_after_accepted_connect_ends_it() {
+            let mut model = connecting_with_two_polls();
+            let _ = handle(
+                WifiEvent::StatusResponse(2, Ok(status_response("idle"))),
+                &mut model,
+            );
+            assert_eq!(connection_state(&model), &WifiConnectionState::Idle);
+
+            let mut cmd = handle(
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                &mut model,
+            );
+            cmd.expect_done();
+        }
+
+        #[test]
+        fn idle_answer_to_request_before_accepted_connect_is_ignored() {
+            let mut model = model_with_ready_state();
+            let _ = handle(
+                WifiEvent::Connect {
+                    ssid: "MyNet".to_string(),
+                    password: "secret123".to_string(),
+                },
+                &mut model,
+            );
+            let _ = handle(WifiEvent::GetStatus, &mut model);
+            let _ = handle(
+                WifiEvent::StatusResponse(1, Ok(status_response("idle"))),
+                &mut model,
+            );
+            assert_eq!(connection_state(&model), &WifiConnectionState::Connecting);
+
+            // the answer can also come after the connect was accepted
+            let _ = handle(WifiEvent::GetStatus, &mut model);
+            let _ = handle(WifiEvent::ConnectResponse(Ok(())), &mut model);
+            let _ = handle(
+                WifiEvent::StatusResponse(2, Ok(status_response("idle"))),
+                &mut model,
+            );
+            assert_eq!(connection_state(&model), &WifiConnectionState::Connecting);
+        }
+
+        #[test]
+        fn idle_answer_ends_connect_not_started_here() {
+            let mut model = model_with_ready_state();
+            let _ = handle(WifiEvent::GetStatus, &mut model);
+            let _ = handle(WifiEvent::GetStatus, &mut model);
+            let _ = handle(
+                WifiEvent::StatusResponse(1, Ok(status_response("connecting"))),
+                &mut model,
+            );
+            // sent before the connecting answer came, so it may be older on the wcs side
+            let _ = handle(
+                WifiEvent::StatusResponse(2, Ok(status_response("idle"))),
+                &mut model,
+            );
+            assert_eq!(connection_state(&model), &WifiConnectionState::Connecting);
+
+            let _ = handle(
+                WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                &mut model,
+            );
+            let _ = handle(
+                WifiEvent::StatusResponse(3, Ok(status_response("idle"))),
+                &mut model,
+            );
+            assert_eq!(connection_state(&model), &WifiConnectionState::Idle);
+        }
+
+        #[test]
+        fn connect_poll_runs_while_wcs_still_connects() {
+            let mut model = connecting_with_two_polls();
+            // wcs waits up to 30 s for the association and 6 s for the IP address
+            for _ in 0..36 {
+                let mut cmd = handle(
+                    WifiEvent::ConnectPollTick(model.wifi_connect_poll_id),
+                    &mut model,
+                );
+                assert!(has_http(&mut cmd));
+            }
+            assert_eq!(connection_state(&model), &WifiConnectionState::Connecting);
         }
 
         #[test]

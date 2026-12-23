@@ -98,6 +98,8 @@ pub struct Model {
     pub wifi_connect_poll_id: u64,
     // Last status request id sent before a connect poll timed out
     pub wifi_connect_timeout_request_id: u64,
+    // Last status request id sent before wcs accepted the running connect; `None` until then
+    pub wifi_connect_accepted_request_id: Option<u64>,
 }
 
 impl Model {

@@ -141,7 +141,7 @@ pub enum WifiEvent {
     ForgetNetwork {
         ssid: String,
     },
-    // Timer ticks (driven by Shell)
+    // Timer ticks
     ScanPollTick,
     ConnectPollTick(u64),
     // Responses from HTTP effects
