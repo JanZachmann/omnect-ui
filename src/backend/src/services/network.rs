@@ -772,9 +772,13 @@ impl NetworkConfigService {
     /// Build the config of the interface from the options of `base`
     ///
     /// `[Match]` selects only the interface, and the UI's values replace the `[Network]` keys
-    /// that the UI sets. All other keys and sections stay.
+    /// that the UI sets. `[Address]` sections and default routes of `base` would add to the
+    /// address and gateway of the UI, so they are left out. With DHCP, the keys that turn off the
+    /// DNS servers and gateway of DHCP are left out. All other keys and sections stay.
     fn build_network_config(base: Option<&Ini>, network: &NetworkConfigRequest) -> Result<Ini> {
         const UI_KEYS: [&str; 4] = ["DHCP", "Address", "Gateway", "DNS"];
+        const DHCP_SECTIONS: [&str; 4] = ["DHCP", "DHCPv4", "DHCPv6", "IPv6AcceptRA"];
+        const DHCP_KEYS: [&str; 2] = ["UseDNS", "UseGateway"];
 
         let mut ini = Ini::new();
         ini.with_section(Some("Match"))
@@ -782,15 +786,34 @@ impl NetworkConfigService {
 
         // Keys before the first section are not valid, so the general section is left out
         for (name, props) in base.into_iter().flat_map(Ini::iter) {
-            let Some(name) = name.filter(|name| *name != "Match") else {
+            let Some(name) = name.filter(|name| *name != "Match" && *name != "Address") else {
                 continue;
+            };
+            if name == "Route" && Self::is_default_route(props) {
+                continue;
+            }
+            let props = if network.dhcp && DHCP_SECTIONS.contains(&name) {
+                // `UseGateway=yes` stays: without it, `UseRoutes=no` would turn off the gateway
+                let mut kept = Properties::default();
+                for (key, value) in props
+                    .iter()
+                    .filter(|(key, value)| !(DHCP_KEYS.contains(key) && Self::is_false(value)))
+                {
+                    kept.append(key, value);
+                }
+                if kept.is_empty() {
+                    continue;
+                }
+                kept
+            } else {
+                props.clone()
             };
             // A section can occur more than once, e.g. `[Route]`
             match ini.entry(Some(name.to_owned())) {
                 SectionEntry::Vacant(entry) => {
-                    entry.insert(props.clone());
+                    entry.insert(props);
                 }
-                SectionEntry::Occupied(mut entry) => entry.append(props.clone()),
+                SectionEntry::Occupied(mut entry) => entry.append(props),
             }
         }
 
@@ -825,6 +848,30 @@ impl NetworkConfigService {
         }
 
         Ok(ini)
+    }
+
+    /// A route with a gateway and without a destination, or with a destination of prefix
+    /// length 0, is a default route
+    fn is_default_route(route: &Properties) -> bool {
+        // The last `Destination=` counts
+        route.contains_key("Gateway")
+            && route
+                .get_all("Destination")
+                .next_back()
+                .map(str::trim)
+                .is_none_or(|dest| {
+                    dest.is_empty()
+                        || dest
+                            .split_once('/')
+                            .is_some_and(|(_, len)| len.parse::<u8>() == Ok(0))
+                })
+    }
+
+    /// The false values of a systemd boolean
+    fn is_false(value: &str) -> bool {
+        ["0", "no", "n", "false", "f", "off"]
+            .iter()
+            .any(|false_value| value.trim().eq_ignore_ascii_case(false_value))
     }
 
     /// A control character, e.g. a line break, would add keys to the config, and a backslash
@@ -1040,11 +1087,47 @@ pub(crate) mod tests {
 
         #[test]
         fn keeps_repeated_sections_and_values_as_written() {
-            let base = "# comment\n[Network]\nDHCP=yes\nDNS=1.1.1.1\n\n[Route]\nGateway=10.0.0.1\nDestination=10.1.0.0/16\n\n[Network]\nDNS=1.0.0.1\nDomains=\"a b\" c\\d\n\n[Route]\nGateway=10.0.0.2\n";
+            let base = "# comment\n[Network]\nDHCP=yes\nDNS=1.1.1.1\n\n[Route]\nGateway=10.0.0.1\nDestination=10.1.0.0/16\n\n[Network]\nDNS=1.0.0.1\nDomains=\"a b\" c\\d\n\n[Route]\nGateway=10.0.0.3\nDestination=10.2.0.0/16\n";
 
             assert_eq!(
                 write(&request("ini4", true), Some(base)),
-                "[Match]\nName=ini4\n\n[Network]\nDHCP=yes\n\n[Route]\nGateway=10.0.0.1\nDestination=10.1.0.0/16\n\n[Network]\nDomains=\"a b\" c\\d\n\n[Route]\nGateway=10.0.0.2\n"
+                "[Match]\nName=ini4\n\n[Network]\nDHCP=yes\n\n[Route]\nGateway=10.0.0.1\nDestination=10.1.0.0/16\n\n[Network]\nDomains=\"a b\" c\\d\n\n[Route]\nGateway=10.0.0.3\nDestination=10.2.0.0/16\n"
+            );
+        }
+
+        const ADDRESSES_AND_ROUTES: &str = "[Network]\nDHCP=yes\n\n[Address]\nAddress=10.0.0.5/24\n\n[Route]\nGateway=10.0.0.1\n\n[Route]\nGateway=10.0.0.1\nDestination=10.1.0.0/16\n\n[Address]\nAddress=10.0.0.6/24\n\n[Route]\nGateway=10.0.0.2\nMetric=10\n\n[Route]\nGateway=10.0.0.3\nDestination=0.0.0.0/0\n\n[Route]\nGateway=fe80::1\nDestination=0::/00\n\n[Route]\nDestination=10.1.0.0/16\nGateway=10.0.0.4\nDestination=0.0.0.0/0\n";
+
+        #[test]
+        fn static_drops_addresses_and_default_routes_of_base() {
+            assert_eq!(
+                write(&request("ini14", false), Some(ADDRESSES_AND_ROUTES)),
+                "[Match]\nName=ini14\n\n[Network]\nAddress=192.168.1.101/24\nGateway=192.168.1.1\nDNS=8.8.8.8\nDNS=8.8.4.4\n\n[Route]\nGateway=10.0.0.1\nDestination=10.1.0.0/16\n"
+            );
+        }
+
+        #[test]
+        fn dhcp_drops_addresses_and_default_routes_of_base() {
+            assert_eq!(
+                write(&request("ini15", true), Some(ADDRESSES_AND_ROUTES)),
+                "[Match]\nName=ini15\n\n[Network]\nDHCP=yes\n\n[Route]\nGateway=10.0.0.1\nDestination=10.1.0.0/16\n"
+            );
+        }
+
+        const DHCP_OPTIONS: &str = "[Network]\nDHCP=no\n\n[DHCP]\nUseDNS=No\nRouteMetric=10\n\n[DHCPv4]\nUseDNS=false\nUseGateway=0\nUseNTP=no\n\n[DHCPv6]\nUseDNS=off\n\n[IPv6AcceptRA]\nUseDNS=no\nUseGateway=no\n\n[DHCPv4]\nUseRoutes=no\nUseGateway=yes\n";
+
+        #[test]
+        fn dhcp_drops_options_that_turn_off_dhcp_dns_and_gateway() {
+            assert_eq!(
+                write(&request("ini16", true), Some(DHCP_OPTIONS)),
+                "[Match]\nName=ini16\n\n[Network]\nDHCP=yes\n\n[DHCP]\nRouteMetric=10\n\n[DHCPv4]\nUseNTP=no\n\n[DHCPv4]\nUseRoutes=no\nUseGateway=yes\n"
+            );
+        }
+
+        #[test]
+        fn static_keeps_dhcp_options_of_base() {
+            assert_eq!(
+                write(&request("ini17", false), Some(DHCP_OPTIONS)),
+                "[Match]\nName=ini17\n\n[Network]\nAddress=192.168.1.101/24\nGateway=192.168.1.1\nDNS=8.8.8.8\nDNS=8.8.4.4\n\n[DHCP]\nUseDNS=No\nRouteMetric=10\n\n[DHCPv4]\nUseDNS=false\nUseGateway=0\nUseNTP=no\n\n[DHCPv6]\nUseDNS=off\n\n[IPv6AcceptRA]\nUseDNS=no\nUseGateway=no\n\n[DHCPv4]\nUseRoutes=no\nUseGateway=yes\n"
             );
         }
 

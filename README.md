@@ -293,7 +293,7 @@ omnect UI allows you to configure network settings for your device's network ada
    - DNS servers
 5. Click "Save" to apply the configuration
 
-The saved config of an adapter is based on the network file that systemd-networkd used for it before. omnect UI sets only `DHCP`, `Address`, `Gateway` and `DNS` in `[Network]` and keeps all other options, e.g. `[DHCP] RouteMetric`. To read the files of the OS, the deployment mounts `/usr/lib/systemd/network` read-only into the container at `/system-network` (or at the path in the environment variable `SYSTEM_NETWORK_DIR`). Without this mount, the config has only the options that omnect UI sets.
+The saved config of an adapter is based on the network file that systemd-networkd used for it before. omnect UI sets only `DHCP`, `Address`, `Gateway` and `DNS` in `[Network]` and keeps the other options, e.g. `[DHCP] RouteMetric`. It leaves out `[Address]` sections and default routes (`[Route]` with `Gateway=` and without `Destination=` or with a destination of prefix length 0), because they would add a second address or gateway. Routes to other networks stay. With DHCP, it also leaves out `UseDNS=` and `UseGateway=` with a false value in the DHCP sections, so the DNS servers and gateway of DHCP are used. To read the files of the OS, the deployment mounts `/usr/lib/systemd/network` read-only into the container at `/system-network` (or at the path in the environment variable `SYSTEM_NETWORK_DIR`). Without this mount, the config has only the options that omnect UI sets.
 
 #### Automatic Rollback Protection
 
