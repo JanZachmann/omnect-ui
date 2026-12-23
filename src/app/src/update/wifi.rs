@@ -412,7 +412,7 @@ pub fn handle(event: WifiEvent, model: &mut Model) -> Command<Effect, Event> {
                                     WifiConnectionState::Failed("Connection failed".to_string());
                             }
                             // wcs reports connecting before it accepts a connect, so an idle answer
-                            // to a request sent after that means the connect ended.
+                            // to a request sent after that means a disconnect ran in the meantime.
                             "idle" if !was_connecting || connect_ended => {
                                 status.state = WifiConnectionState::Idle;
                             }
@@ -1544,6 +1544,27 @@ mod tests {
             let _ = handle(WifiEvent::ConnectResponse(Ok(())), &mut model);
             let _ = handle(
                 WifiEvent::StatusResponse(2, Ok(status_response("idle"))),
+                &mut model,
+            );
+            assert_eq!(connection_state(&model), &WifiConnectionState::Connecting);
+        }
+
+        #[test]
+        fn idle_answer_before_second_connect_is_accepted_is_ignored() {
+            let mut model = connecting_with_two_polls();
+            let old_poll = model.wifi_connect_poll_id;
+            let _ = handle(
+                WifiEvent::Connect {
+                    ssid: "Other".to_string(),
+                    password: "secret123".to_string(),
+                },
+                &mut model,
+            );
+            // a tick of the running poll sends request 3 before wcs accepts the new connect
+            let _ = handle(WifiEvent::ConnectPollTick(old_poll), &mut model);
+            assert_eq!(model.wifi_status_request_id, 3);
+            let _ = handle(
+                WifiEvent::StatusResponse(3, Ok(status_response("idle"))),
                 &mut model,
             );
             assert_eq!(connection_state(&model), &WifiConnectionState::Connecting);
