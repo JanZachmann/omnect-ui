@@ -22,6 +22,27 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 #[allow(dead_code)]
 static DATA_FOLDER_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
+/// Largest firmware file that the upload accepts
+const MAX_FIRMWARE_SIZE: usize = 500 * 1024 * 1024;
+
+/// A firmware upload was stopped, because the file is larger than the limit
+#[derive(Debug, PartialEq, Eq)]
+pub struct FirmwareTooLarge {
+    pub limit: usize,
+}
+
+impl std::fmt::Display for FirmwareTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The update file is larger than the limit of {} MiB.",
+            self.limit / 1024 / 1024
+        )
+    }
+}
+
+impl std::error::Error for FirmwareTooLarge {}
+
 /// Service for firmware update file operations
 pub struct FirmwareService;
 
@@ -43,7 +64,12 @@ impl FirmwareService {
     /// # Returns
     /// Result indicating success or failure
     #[allow(clippy::future_not_send)]
-    pub async fn receive_firmware(mut field: Field) -> Result<()> {
+    pub async fn receive_firmware(field: Field) -> Result<()> {
+        Self::receive_with_limit(field, MAX_FIRMWARE_SIZE).await
+    }
+
+    #[allow(clippy::future_not_send)]
+    async fn receive_with_limit(mut field: Field, max_bytes: usize) -> Result<()> {
         const WRITE_BUFFER_SIZE: usize = 512 * 1024;
         const FLUSH_INTERVAL_BYTES: usize = 5 * 1024 * 1024;
         const FLUSH_INTERVAL_SECS: u64 = 10;
@@ -101,6 +127,13 @@ impl FirmwareService {
                 .context("failed to read chunk from stream")?;
 
             let chunk_len = data.len();
+            if total_bytes + chunk_len > max_bytes {
+                drop(file);
+                if let Err(e) = fs::remove_file(local_update_file).await {
+                    error!("failed to remove incomplete update file: {e:#}");
+                }
+                return Err(FirmwareTooLarge { limit: max_bytes }.into());
+            }
             total_bytes += chunk_len;
             bytes_since_flush += chunk_len;
 
@@ -192,8 +225,76 @@ mod tests {
     #[double]
     use crate::omnect_device_service_client::DeviceServiceClient;
 
-    // Note: Streaming tests would require mocking actix_multipart::Field which is complex.
-    // Focusing on file system operations for now.
+    // Tests serialize access to the data folder via a std::sync::Mutex;
+    // holding it across .await is intentional to prevent parallel test interference.
+    #[allow(clippy::await_holding_lock)]
+    mod receive_with_limit {
+        use super::*;
+        use actix_multipart::Multipart;
+        use actix_web::{
+            error::PayloadError,
+            http::header::{self, HeaderMap, HeaderValue},
+            web::Bytes,
+        };
+
+        const BOUNDARY: &str = "test-boundary";
+
+        /// Sends `content` as the multipart field "file", split into chunks of `chunk_size`
+        #[allow(clippy::future_not_send)]
+        async fn receive(content: &[u8], chunk_size: usize, max_bytes: usize) -> Result<()> {
+            let mut chunks = vec![Bytes::from(format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"update.tar\"\r\n\r\n"
+            ))];
+            chunks.extend(content.chunks(chunk_size).map(Bytes::copy_from_slice));
+            chunks.push(Bytes::from(format!("\r\n--{BOUNDARY}--\r\n")));
+
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_str(&format!("multipart/form-data; boundary={BOUNDARY}"))
+                    .unwrap(),
+            );
+            let mut multipart = Multipart::new(
+                &headers,
+                futures_util::stream::iter(chunks.into_iter().map(Ok::<_, PayloadError>)),
+            );
+            let field = multipart
+                .next()
+                .await
+                .expect("should have a field")
+                .expect("should parse field");
+
+            FirmwareService::receive_with_limit(field, max_bytes).await
+        }
+
+        #[tokio::test]
+        async fn accepts_file_of_exactly_the_limit() {
+            let _lock = FirmwareService::lock_for_test();
+            let content = [7u8; 64];
+
+            receive(&content, 16, content.len())
+                .await
+                .expect("should accept file");
+
+            let written = fs::read(&AppConfig::get().paths.local_update_file)
+                .await
+                .expect("should read update file");
+            assert_eq!(written, content);
+        }
+
+        #[tokio::test]
+        async fn rejects_file_above_the_limit_and_removes_it() {
+            let _lock = FirmwareService::lock_for_test();
+            let content = [7u8; 65];
+
+            let err = receive(&content, 16, content.len() - 1)
+                .await
+                .expect_err("should reject file");
+
+            assert!(err.is::<FirmwareTooLarge>(), "{err:#}");
+            assert!(!AppConfig::get().paths.local_update_file.exists());
+        }
+    }
 
     // Tests serialize access to the data folder via a std::sync::Mutex;
     // holding it across .await is intentional to prevent parallel test interference.

@@ -35,6 +35,22 @@ test.describe('Device Update', () => {
     await expect(page.getByText('Uploading firmware...')).toBeHidden();
   });
 
+  test('upload rejected with 413 shows the message of the backend', async ({ page }) => {
+    const message = 'The update file is larger than the limit of 500 MiB.';
+    await page.route('**/update/file', (route) =>
+      route.fulfill({ status: 413, contentType: 'text/plain', body: message }),
+    );
+
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'test-update.swu',
+      mimeType: 'application/x-tar',
+      buffer: Buffer.from('dummy content'),
+    });
+
+    await expect(page.getByText(message).first()).toBeVisible();
+    await expect(page.getByText('Uploading firmware...')).toBeHidden();
+  });
+
   test('successfully uploads and installs firmware update', async ({ page }) => {
     // 1. Mock Upload
     let uploadCalled = false;
