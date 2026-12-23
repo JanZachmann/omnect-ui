@@ -90,10 +90,19 @@ pub enum WifiState {
 
 // --- API Response Types ---
 
-#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct WifiConnectRequest {
     pub ssid: String,
     pub psk: String,
+}
+
+impl std::fmt::Debug for WifiConnectRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WifiConnectRequest")
+            .field("ssid", &self.ssid)
+            .field("psk", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
@@ -156,4 +165,22 @@ pub struct WifiServiceInfoResponse {
     pub ble_enabled: bool,
     pub interface_name: String,
     pub version: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_request_debug_redacts_psk() {
+        let request = WifiConnectRequest {
+            ssid: "home".to_string(),
+            psk: "secret-psk".to_string(),
+        };
+
+        let debug = format!("{request:?}");
+
+        assert!(debug.contains("home"));
+        assert!(!debug.contains("secret-psk"));
+    }
 }
