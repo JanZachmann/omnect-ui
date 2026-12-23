@@ -113,7 +113,10 @@ pub enum WebSocketEvent {
     /// The socket is open
     Opened,
     /// The socket is closed, also when a connection attempt failed
-    Closed,
+    Closed {
+        /// Close code of the `CloseEvent`
+        code: u16,
+    },
     /// The socket reported an error; `Closed` follows
     Error,
     #[serde(skip)]

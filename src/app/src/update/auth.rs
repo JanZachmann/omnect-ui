@@ -39,7 +39,8 @@ pub fn handle(event: AuthEvent, model: &mut Model) -> Command<Effect, Event> {
         }
 
         AuthEvent::Logout => {
-            model.is_ending_session = true;
+            // Without a token no request is sent, and no response clears the flag
+            model.is_ending_session = model.auth_token.is_some();
             auth_post!(Auth, AuthEvent, model, "/logout", LogoutResponse, "Logout")
         }
 
@@ -83,7 +84,7 @@ pub fn handle(event: AuthEvent, model: &mut Model) -> Command<Effect, Event> {
                 current_password,
                 password,
             };
-            model.is_ending_session = true;
+            model.is_ending_session = model.auth_token.is_some();
             auth_post!(Auth, AuthEvent, model, "/update-password", UpdatePasswordResponse, "Update password",
                 body_json: &request
             )
@@ -268,6 +269,26 @@ mod tests {
 
     mod logout {
         use super::*;
+
+        #[test]
+        fn without_token_does_not_mark_session_as_ending() {
+            for event in [
+                AuthEvent::Logout,
+                AuthEvent::UpdatePassword {
+                    current_password: "old".into(),
+                    password: "new".into(),
+                },
+            ] {
+                let mut model = Model {
+                    is_authenticated: true,
+                    ..Default::default()
+                };
+
+                let _ = handle(event, &mut model);
+
+                assert!(!model.is_ending_session);
+            }
+        }
 
         #[test]
         fn posts_to_logout_endpoint() {

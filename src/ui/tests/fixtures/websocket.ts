@@ -49,9 +49,9 @@ async function postToMockServer(path: string, data?: unknown) {
   }
 }
 
-/** Close all open WebSocket connections, as a lost connection does. */
-export async function closeWebsockets() {
-  await postToMockServer('/close');
+/** Close all open WebSocket connections, as a lost connection does, or with the given close code. */
+export async function closeWebsockets(code?: number) {
+  await postToMockServer('/close', code === undefined ? undefined : { code });
 }
 
 /** Make the mock server refuse (or accept again) the WebSocket upgrade, as the backend does for an ended session. */

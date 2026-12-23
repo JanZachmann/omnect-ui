@@ -105,6 +105,7 @@ impl Model {
     pub fn invalidate_session(&mut self) {
         self.is_authenticated = false;
         self.auth_token = None;
+        self.is_ending_session = false;
         // The device can reboot before the next login, and the acked flags of the new boot
         // would show these results as new. The WebSocket sends the current ones after the login.
         if let Some(factory_reset) = &mut self.factory_reset {

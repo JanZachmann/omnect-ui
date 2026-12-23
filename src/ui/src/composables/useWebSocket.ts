@@ -11,7 +11,7 @@ const RECONNECT_MAX_DELAY_MS = 30000
 
 const ws: Ref<WebSocket | undefined> = ref(undefined)
 const openedEvent = useEventHook()
-const closedEvent = useEventHook()
+const closedEvent = useEventHook<[number]>()
 const errorEvent = useEventHook()
 
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined
@@ -72,7 +72,7 @@ function initializeWebSocket() {
 		if (ws.value !== socket) return
 		console.debug(`[WebSocket] disconnected: ${event.code}, ${event.reason}`)
 		ws.value = undefined
-		closedEvent.trigger()
+		closedEvent.trigger(event.code)
 		scheduleReconnect()
 	}
 

@@ -3,6 +3,8 @@ import { closeWebsockets, publishToWebsocket, refuseWebsocketUpgrade } from './f
 import { setupAndLogin } from './fixtures/test-setup';
 
 const CONNECTION_LOST = 'Connection to the device lost';
+// Close code of the backend when the signing key changed
+const SESSION_ENDED_CLOSE_CODE = 1008;
 // Long enough for several reconnect attempts with the short delay of the E2E build
 const RECONNECT_ATTEMPTS_WAIT_MS = 2000;
 
@@ -84,6 +86,26 @@ test.describe('WebSocket reconnect', () => {
     const attemptsAfterLogout = counter.attempts;
     await page.waitForTimeout(RECONNECT_ATTEMPTS_WAIT_MS);
     expect(counter.attempts).toBe(attemptsAfterLogout);
+  });
+
+  test('a session ended in another browser goes to the login page without a lost connection', async ({ page }) => {
+    await mockSessionCheck(page, 401);
+    // The session message replaces the toast, so record whether the other one was shown before
+    await page.addInitScript((text) => {
+      new MutationObserver(() => {
+        if (document.body?.textContent?.includes(text)) {
+          (window as unknown as { connectionLostShown: boolean }).connectionLostShown = true;
+        }
+      }).observe(document, { childList: true, subtree: true, characterData: true });
+    }, CONNECTION_LOST);
+    await setupAndLogin(page);
+
+    await refuseWebsocketUpgrade(true);
+    await closeWebsockets(SESSION_ENDED_CLOSE_CODE);
+
+    await expect(page.getByPlaceholder(/enter your password/i)).toBeVisible();
+    await expect(page.getByText('Session expired. Please log in again.')).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { connectionLostShown?: boolean }).connectionLostShown)).toBeUndefined();
   });
 
   test('a logout does not report a lost connection', async ({ page }) => {
