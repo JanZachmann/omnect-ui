@@ -329,16 +329,46 @@ mod tests {
             auth_token: Some("token".into()),
             ..Default::default()
         };
-        let config =
-            r#"{"name": "eth0", "dhcp": true, "enableRollback": false, "switchingToDhcp": true}"#
-                .to_string();
+        let config = r#"{
+            "isServerAddr": true,
+            "ipChanged": false,
+            "name": "eth0",
+            "dhcp": true,
+            "gateway": [],
+            "dns": [],
+            "enableRollback": false,
+            "switchingToDhcp": true
+        }"#
+        .to_string();
 
         let _ = handle_set_network_config(config, &mut model);
 
         assert!(matches!(
             model.network_change_state,
+            NetworkChangeState::ApplyingConfig {
+                switching_to_dhcp: true,
+                ..
+            }
+        ));
+
+        let result = Ok(crate::types::SetNetworkConfigResponse {
+            rollback_timeout_seconds: 0,
+            ui_port: 443,
+            rollback_enabled: false,
+        });
+
+        let mut cmd = handle_set_network_config_response(result, &mut model);
+
+        assert!(matches!(
+            model.network_change_state,
             NetworkChangeState::Idle
         ));
+        assert_eq!(
+            model.overlay_spinner.text(),
+            Some("Network configuration applied. Find the new IP via DHCP server or console.")
+        );
+        assert_eq!(model.overlay_spinner.countdown_seconds(), None);
+        cmd.expect_only_render();
     }
 
     #[test]
