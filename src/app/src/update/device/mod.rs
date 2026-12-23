@@ -31,6 +31,8 @@ use crate::{
 pub fn handle(event: DeviceEvent, model: &mut Model) -> Command<Effect, Event> {
     match event {
         DeviceEvent::UploadStarted => {
+            // The backend deletes the earlier update file when a new upload starts
+            model.update_manifest = None;
             model.firmware_upload_state = UploadState::Uploading;
             model.overlay_spinner = OverlaySpinnerState::new("Uploading firmware...")
                 .with_text("Please do not close this window.")
@@ -406,6 +408,18 @@ mod tests {
 
             assert_eq!(model.firmware_upload_state, UploadState::Uploading);
             assert!(model.overlay_spinner.is_visible());
+        }
+
+        #[test]
+        fn upload_started_clears_manifest_of_earlier_upload() {
+            let mut model = Model {
+                update_manifest: Some(UpdateManifest::default()),
+                ..Default::default()
+            };
+
+            let _ = handle(DeviceEvent::UploadStarted, &mut model);
+
+            assert!(model.update_manifest.is_none());
         }
 
         #[test]

@@ -1,4 +1,7 @@
-use crate::services::network::{ChangeInProgress, PendingRollback};
+use crate::services::{
+    firmware::FirmwareTooLarge,
+    network::{ChangeInProgress, PendingRollback},
+};
 use actix_web::HttpResponse;
 use anyhow::{Context, Result, ensure};
 use log::error;
@@ -84,7 +87,8 @@ impl ServiceResultResponse for crate::services::network::SetNetworkConfigRespons
 ///
 /// # Returns
 /// * `HttpResponse` - The `ServiceResultResponse`, `HttpResponse::GatewayTimeout` if a request to a
-///   local service timed out, otherwise `HttpResponse::InternalServerError`
+///   local service timed out, `HttpResponse::PayloadTooLarge` if a firmware upload is above its
+///   limit, otherwise `HttpResponse::InternalServerError`
 pub fn handle_service_result<T>(result: Result<T>, operation: &str) -> HttpResponse
 where
     T: ServiceResultResponse,
@@ -102,6 +106,8 @@ where
 pub fn service_error_response(e: &anyhow::Error) -> HttpResponse {
     if e.is::<PendingRollback>() || e.is::<ChangeInProgress>() {
         HttpResponse::Conflict().body(e.to_string())
+    } else if e.is::<FirmwareTooLarge>() {
+        HttpResponse::PayloadTooLarge().body(e.to_string())
     } else if is_timeout(e) {
         HttpResponse::GatewayTimeout().body(e.to_string())
     } else {
@@ -229,6 +235,16 @@ mod tests {
             to_bytes(response.into_body()).await.unwrap(),
             ChangeInProgress.to_string()
         );
+    }
+
+    #[tokio::test]
+    async fn firmware_too_large_is_payload_too_large() {
+        let error = FirmwareTooLarge { limit: 1024 * 1024 };
+        let body = error.to_string();
+        let response = service_error_response(&error.into());
+
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(to_bytes(response.into_body()).await.unwrap(), body);
     }
 
     #[test]
